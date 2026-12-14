@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inventory - StockFlow</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="inventory">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+            <line x1="12" y1="22.08" x2="12" y2="12" />
+          </svg>
+          <span>StockFlow</span>
+        </div>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg><span>POS</span></a></li>
+          <li><a class="nav-link active" href="inventory.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /></svg><span>Inventory</span></a></li>
+          <li><a class="nav-link" href="clients.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg><span>Clients</span></a></li>
+          <li><a class="nav-link" href="history.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg><span>History</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-footer"><span id="ownerLabel">Owner</span></div>
+    </aside>
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title">Inventory</h1>
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
+            <input id="globalSearch" type="search" placeholder="Search SKU or item name..." />
+          </div>
+        </div>
+      </header>
+      <main class="content">
+        <div class="two-col">
+          <section class="card">
+            <div class="card-header"><h2 class="card-title">Stock Levels</h2></div>
+            <table>
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Item</th>
+                  <th>Price</th>
+                  <th>On Hand</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="inventoryBody"></tbody>
+            </table>
+          </section>
+          <section class="card">
+            <div class="card-header"><h2 class="card-title">Add Product</h2></div>
+            <form id="addProductForm">
+              <div class="form-row">
+                <label for="prodName">Item Name</label>
+                <input id="prodName" type="text" required />
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="prodSku">SKU</label>
+                  <input id="prodSku" type="text" required />
+                </div>
+                <div class="form-row">
+                  <label for="prodPrice">Unit Price</label>
+                  <input id="prodPrice" type="number" min="0" step="0.01" required />
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="prodOpening">Opening Stock</label>
+                  <input id="prodOpening" type="number" min="0" value="0" />
+                </div>
+                <div class="form-row">
+                  <label for="prodThreshold">Low Stock Alert</label>
+                  <input id="prodThreshold" type="number" min="0" value="5" />
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Save Item</button>
+            </form>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

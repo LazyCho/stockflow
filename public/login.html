@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StockFlow — Sign In & Sign Up</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-page="login">
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand" style="color:#0f294a; border-bottom-color: #cbd5e1; padding-left:0;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+        </svg>
+        <span id="authTitle">StockFlow Sign In</span>
+      </div>
+
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button type="button" class="auth-tab active" id="tabSignIn" data-auth-mode="login" aria-selected="true">
+          Sign In
+        </button>
+        <button type="button" class="auth-tab" id="tabSignUp" data-auth-mode="signup" aria-selected="false">
+          Create Account
+        </button>
+      </div>
+
+      <div id="authMessage" class="auth-message" role="alert" hidden></div>
+
+      <form id="loginForm" data-mode="login">
+        <div class="form-row">
+          <label for="email">Owner Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" placeholder="teacher@example.com" required />
+        </div>
+
+        <div class="form-row">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" minlength="6" required />
+        </div>
+
+        <div class="form-row" id="confirmPasswordRow" hidden>
+          <label for="confirmPassword">Confirm Password</label>
+          <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" />
+        </div>
+
+        <button class="btn btn-primary" id="authSubmitBtn" type="submit">Sign In</button>
+      </form>
+
+      <p class="auth-switch-hint">
+        <span id="switchPrompt">Need an account?</span>
+        <button type="button" class="auth-link-btn" id="switchModeBtn">Sign up with email</button>
+      </p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
