@@ -787,11 +787,7 @@ window.StockFlowApp = {
   loadHistory,
   askAssistant,
 };
-```[cite: 6, 13]
 
-Here is the matching complete **`server.js`** including `/api/stock-movements` and `confirm_sale` RPC execution in `POST /api/pos`[cite: 6, 11]:
-
-```javascript
 require("dotenv").config();
 
 const path = require("path");
