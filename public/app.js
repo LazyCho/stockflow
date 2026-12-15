@@ -173,6 +173,79 @@ function findInventoryContainer() {
   );
 }
 
+function findPosClientSelect() {
+  const explicit =
+    document.querySelector("#posClientSelect") ||
+    document.querySelector("#clientSelect") ||
+    document.querySelector("#posClient") ||
+    document.querySelector("#pos-client") ||
+    document.querySelector("select[name='client_id']") ||
+    document.querySelector("select[name='client']");
+  if (explicit) return explicit;
+
+  // Fallback: find a <select> that has "Walk-in Client" or sits near Client / Current Sale
+  const selects = [...document.querySelectorAll("select")];
+  const walkInSelect = selects.find((s) =>
+    [...s.options].some((o) => /walk-?in/i.test(o.textContent || ""))
+  );
+  if (walkInSelect) return walkInSelect;
+
+  const paymentSelect = findPosPaymentSelect();
+  if (selects.length > 1 && paymentSelect) {
+    return selects.find((s) => s !== paymentSelect) || selects[0];
+  }
+  return selects[0] || null;
+}
+
+function findPosPaymentSelect() {
+  const explicit =
+    document.querySelector("#posPaymentSelect") ||
+    document.querySelector("#paymentStatus") ||
+    document.querySelector("#paymentSelect") ||
+    document.querySelector("#posPayment") ||
+    document.querySelector("select[name='payment_status']") ||
+    document.querySelector("select[name='payment']");
+  if (explicit) return explicit;
+
+  const selects = [...document.querySelectorAll("select")];
+  return (
+    selects.find((s) =>
+      [...s.options].some((o) => /^(paid|partial|credit)$/i.test((o.value || o.textContent || "").trim()))
+    ) || null
+  );
+}
+
+function findPosPaidInput() {
+  return (
+    document.querySelector("#posAmountPaid") ||
+    document.querySelector("#amountPaid") ||
+    document.querySelector("#paidAmount") ||
+    document.querySelector("input[name='amount_paid']") ||
+    document.querySelector("input[name='amountPaid']")
+  );
+}
+
+function populateClientDropdown() {
+  const select = findPosClientSelect();
+  if (!select) return;
+
+  const currentVal = select.value;
+  select.innerHTML =
+    `<option value="">Walk-in Client</option>` +
+    state.clients
+      .map((c) => {
+        const due = Number(c.balance_due || 0);
+        return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${
+          due > 0 ? ` (Due: ${money(due)})` : ""
+        }</option>`;
+      })
+      .join("");
+
+  if (currentVal && state.clients.some((c) => String(c.id) === String(currentVal))) {
+    select.value = currentVal;
+  }
+}
+
 function setCartTotals(subtotal) {
   const subEl =
     document.querySelector("#subtotalAmount") ||
@@ -410,30 +483,6 @@ function renderInventoryTable() {
   });
 }
 
-function populateClientDropdown() {
-  const select =
-    document.querySelector("#posClientSelect") ||
-    document.querySelector("#clientSelect") ||
-    document.querySelector("select[name='client_id']");
-  if (!select) return;
-
-  const currentVal = select.value;
-  select.innerHTML =
-    `<option value="">Walk-in Client</option>` +
-    state.clients
-      .map(
-        (c) =>
-          `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${
-            Number(c.balance_due) > 0 ? ` (Due: ${money(c.balance_due)})` : ""
-          }</option>`
-      )
-      .join("");
-
-  if (currentVal && state.clients.some((c) => c.id === currentVal)) {
-    select.value = currentVal;
-  }
-}
-
 function renderClients() {
   const container =
     document.querySelector("#clientsList") ||
@@ -455,9 +504,10 @@ function renderClients() {
   );
 
   if (!filteredClients.length) {
-    container.innerHTML = container.tagName === "TBODY"
-      ? `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:12px;">No clients found</td></tr>`
-      : `<p style="color:#64748b;">No clients found.</p>`;
+    container.innerHTML =
+      container.tagName === "TBODY"
+        ? `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:12px;">No clients found</td></tr>`
+        : `<p style="color:#64748b;">No clients found.</p>`;
     return;
   }
 
@@ -612,24 +662,108 @@ function renderHistory() {
   }
 }
 
+function ensureAiGuideWidget() {
+  if (document.querySelector("#sfAiToggleBtn")) return;
+
+  const btn = document.createElement("button");
+  btn.id = "sfAiToggleBtn";
+  btn.type = "button";
+  btn.textContent = "AI Guide";
+  btn.style.cssText = `
+    position: fixed;
+    bottom: 20px;
+    left: 20px;
+    z-index: 99980;
+    padding: 10px 14px;
+    border-radius: 999px;
+    border: none;
+    background: #1e293b;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(15,23,42,0.25);
+  `;
+
+  const panel = document.createElement("div");
+  panel.id = "sfAiPanel";
+  panel.style.cssText = `
+    display: none;
+    position: fixed;
+    bottom: 68px;
+    left: 20px;
+    z-index: 99985;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    background: #fff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    box-shadow: 0 16px 36px rgba(15,23,42,0.25);
+    overflow: hidden;
+  `;
+
+  panel.innerHTML = `
+    <div style="background:#0f172a;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:14px;">StockFlow AI Guide</strong>
+      <button id="sfAiCloseBtn" type="button" style="background:none;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;">x</button>
+    </div>
+    <div id="sfAiMessages" style="padding:12px;max-height:220px;overflow-y:auto;font-size:13px;line-height:1.45;color:#334155;">
+      Ask me how to handle partial/credit sales, client repayments, restocking, or POS checkout.
+    </div>
+    <form id="sfAiForm" style="display:flex;gap:6px;padding:10px;border-top:1px solid #e2e8f0;">
+      <input id="sfAiInput" type="text" placeholder="Ask StockFlow AI..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;" />
+      <button type="submit" style="padding:8px 12px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">Send</button>
+    </form>
+  `;
+
+  document.body.appendChild(panel);
+  document.body.appendChild(btn);
+
+  btn.addEventListener("click", () => {
+    panel.style.display = panel.style.display === "none" ? "block" : "none";
+  });
+  panel.querySelector("#sfAiCloseBtn").addEventListener("click", () => {
+    panel.style.display = "none";
+  });
+
+  panel.querySelector("#sfAiForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = panel.querySelector("#sfAiInput");
+    const msgBox = panel.querySelector("#sfAiMessages");
+    const prompt = (input.value || "").trim();
+    if (!prompt) return;
+
+    input.value = "";
+    msgBox.innerHTML += `<div style="margin-bottom:8px;"><strong>You:</strong> ${escapeHtml(prompt)}</div>`;
+    msgBox.scrollTop = msgBox.scrollHeight;
+
+    try {
+      const data = await api("/api/assistant", {
+        method: "POST",
+        body: JSON.stringify({
+          prompt,
+          context: `Products: ${state.products.length}, Clients: ${state.clients.length}, Cart items: ${state.cart.length}`,
+        }),
+      });
+      const reply = data?.reply || data?.message || "No response";
+      msgBox.innerHTML += `<div style="margin-bottom:10px;background:#f1f5f9;padding:8px;border-radius:8px;"><strong>AI:</strong> ${escapeHtml(reply)}</div>`;
+      msgBox.scrollTop = msgBox.scrollHeight;
+    } catch (err) {
+      msgBox.innerHTML += `<div style="margin-bottom:8px;color:#dc2626;"><strong>Error:</strong> ${escapeHtml(err.message)}</div>`;
+    }
+  });
+}
+
 async function confirmSale() {
   if (!state.cart.length) {
     showToast("Add at least one item to the cart first", true);
     return;
   }
 
-  const clientSelect =
-    document.querySelector("#posClientSelect") ||
-    document.querySelector("#clientSelect") ||
-    document.querySelector("select[name='client_id']");
-  const paymentSelect =
-    document.querySelector("#posPaymentSelect") ||
-    document.querySelector("#paymentStatus") ||
-    document.querySelector("select[name='payment_status']");
-  const paidInput =
-    document.querySelector("#posAmountPaid") ||
-    document.querySelector("#amountPaid") ||
-    document.querySelector("input[name='amount_paid']");
+  const clientSelect = findPosClientSelect();
+  const paymentSelect = findPosPaymentSelect();
+  const paidInput = findPosPaidInput();
 
   const clientId = clientSelect?.value || null;
   const paymentStatus = (paymentSelect?.value || "paid").toLowerCase();
@@ -758,7 +892,6 @@ function bindEvents() {
   const clientForm =
     document.querySelector("#addClientForm") ||
     document.querySelector("#clientForm") ||
-    document.querySelector("button:has(+ form), form:has(input[placeholder*='15134'])") ||
     document.querySelector("input[name='phone']")?.closest("form") ||
     document.querySelector("input[placeholder*='Phone']")?.closest("form");
   if (clientForm && !clientForm.dataset.bound) {
@@ -767,7 +900,9 @@ function bindEvents() {
       e.preventDefault();
       const fd = new FormData(clientForm);
       const nameInput = clientForm.querySelector("input[name='name'], input[type='text']");
-      const phoneInput = clientForm.querySelector("input[name='phone'], input[type='tel'], input[type='number']");
+      const phoneInput = clientForm.querySelector(
+        "input[name='phone'], input[type='tel'], input[type='number']"
+      );
       const name = (fd.get("name") || nameInput?.value || "").toString().trim();
       const phone = (fd.get("phone") || phoneInput?.value || "").toString().trim() || null;
       if (!name) {
@@ -805,8 +940,12 @@ function bindEvents() {
       const name = (fd.get("name") || inputs[0]?.value || "").toString().trim();
       const sku = (fd.get("sku") || inputs[1]?.value || "").toString().trim();
       const unit_price = Number(fd.get("unit_price") ?? inputs[2]?.value ?? 0);
-      const openingQty = Number(fd.get("opening_stock") ?? fd.get("stock") ?? inputs[3]?.value ?? 0);
-      const low_stock_threshold = Number(fd.get("low_stock_threshold") ?? inputs[4]?.value ?? 5);
+      const openingQty = Number(
+        fd.get("opening_stock") ?? fd.get("stock") ?? inputs[3]?.value ?? 0
+      );
+      const low_stock_threshold = Number(
+        fd.get("low_stock_threshold") ?? inputs[4]?.value ?? 5
+      );
 
       if (!name || !sku) {
         showToast("Item name and SKU are required", true);
@@ -841,6 +980,7 @@ function bindEvents() {
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
+  ensureAiGuideWidget();
   renderCart();
 
   if (!state.token) {
