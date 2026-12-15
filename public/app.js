@@ -183,7 +183,6 @@ function findPosClientSelect() {
     document.querySelector("select[name='client']");
   if (explicit) return explicit;
 
-  // Fallback: find a <select> that has "Walk-in Client" or sits near Client / Current Sale
   const selects = [...document.querySelectorAll("select")];
   const walkInSelect = selects.find((s) =>
     [...s.options].some((o) => /walk-?in/i.test(o.textContent || ""))
@@ -210,19 +209,51 @@ function findPosPaymentSelect() {
   const selects = [...document.querySelectorAll("select")];
   return (
     selects.find((s) =>
-      [...s.options].some((o) => /^(paid|partial|credit)$/i.test((o.value || o.textContent || "").trim()))
+      [...s.options].some((o) =>
+        /^(paid|partial|credit)$/i.test((o.value || o.textContent || "").trim())
+      )
     ) || null
   );
 }
 
 function findPosPaidInput() {
   return (
+    document.querySelector("#sfPartialPaidInput") ||
     document.querySelector("#posAmountPaid") ||
     document.querySelector("#amountPaid") ||
     document.querySelector("#paidAmount") ||
     document.querySelector("input[name='amount_paid']") ||
     document.querySelector("input[name='amountPaid']")
   );
+}
+
+function syncPartialPaymentField() {
+  const paymentSelect = findPosPaymentSelect();
+  if (!paymentSelect) return;
+
+  const isPartial = (paymentSelect.value || "").toLowerCase() === "partial";
+  let wrap = document.querySelector("#sfPartialWrap");
+
+  if (!isPartial) {
+    if (wrap) wrap.style.display = "none";
+    return;
+  }
+
+  if (!wrap) {
+    wrap = document.createElement("div");
+    wrap.id = "sfPartialWrap";
+    wrap.style.cssText = "margin-top:8px;display:flex;flex-direction:column;gap:4px;";
+    wrap.innerHTML = `
+      <label for="sfPartialPaidInput" style="font-size:12px;font-weight:600;color:#334155;">Amount Paid Now</label>
+      <input id="sfPartialPaidInput" type="number" min="0" step="0.01" placeholder="Enter amount paid" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;" />
+    `;
+    const targetParent = paymentSelect.closest("div")?.parentElement || paymentSelect.parentElement;
+    if (targetParent) {
+      targetParent.appendChild(wrap);
+    }
+  }
+
+  wrap.style.display = "flex";
 }
 
 function populateClientDropdown() {
@@ -247,6 +278,7 @@ function populateClientDropdown() {
 }
 
 function setCartTotals(subtotal) {
+  const formatted = money(subtotal);
   const subEl =
     document.querySelector("#subtotalAmount") ||
     document.querySelector("#cartSubtotal") ||
@@ -256,26 +288,30 @@ function setCartTotals(subtotal) {
     document.querySelector("#cartTotal") ||
     document.querySelector("[data-grand-total]");
 
-  if (subEl) subEl.textContent = money(subtotal);
-  if (grandEl) grandEl.textContent = money(subtotal);
+  if (subEl) subEl.textContent = formatted;
+  if (grandEl) grandEl.textContent = formatted;
 
-  if (!subEl || !grandEl) {
-    const posCard =
-      document.querySelector("#posCart")?.closest("div") ||
-      document.querySelector("button[onclick*='confirmSale']")?.closest("div");
-    if (posCard) {
-      posCard.querySelectorAll("div, tr, p").forEach((el) => {
-        const txt = (el.textContent || "").trim();
-        if (txt.startsWith("Subtotal") && el.children.length <= 2) {
-          const last = el.lastElementChild;
-          if (last && last !== el) last.textContent = money(subtotal);
+  const confirmBtn =
+    document.querySelector("#confirmSaleBtn") ||
+    document.querySelector("#confirm-sale-btn") ||
+    document.querySelector("button[onclick*='confirmSale']") ||
+    [...document.querySelectorAll("button")].find((b) =>
+      /confirm sale/i.test(b.textContent || "")
+    );
+
+  const posCard = confirmBtn?.closest("div")?.parentElement || confirmBtn?.closest("div");
+  if (posCard) {
+    posCard.querySelectorAll("div, tr, p").forEach((el) => {
+      const children = [...el.children];
+      if (children.length === 2) {
+        const leftText = (children[0].textContent || "").trim();
+        if (/^subtotal$/i.test(leftText)) {
+          children[1].textContent = formatted;
+        } else if (/^grand total$/i.test(leftText)) {
+          children[1].textContent = formatted;
         }
-        if (txt.startsWith("Grand Total") && el.children.length <= 2) {
-          const last = el.lastElementChild;
-          if (last && last !== el) last.textContent = money(subtotal);
-        }
-      });
-    }
+      }
+    });
   }
 }
 
@@ -375,6 +411,7 @@ function renderCart() {
     0
   );
   setCartTotals(subtotal);
+  syncPartialPaymentField();
 
   if (!cartBody) return;
 
@@ -852,6 +889,13 @@ function renderAll() {
 }
 
 function bindEvents() {
+  const paymentSelect = findPosPaymentSelect();
+  if (paymentSelect && !paymentSelect.dataset.partialBound) {
+    paymentSelect.dataset.partialBound = "true";
+    paymentSelect.addEventListener("change", syncPartialPaymentField);
+  }
+  syncPartialPaymentField();
+
   const confirmBtn =
     document.querySelector("#confirmSaleBtn") ||
     document.querySelector("#confirm-sale-btn") ||
