@@ -702,6 +702,106 @@ function renderHistory() {
 function ensureAiGuideWidget() {
   if (document.querySelector("#sfAiToggleBtn")) return;
 
+  const tourSteps = [
+    {
+      title: "1. Point of Sale (POS)",
+      text: "Click catalog items to add them to Current Sale, verify Subtotal and Grand Total, choose a client if needed, and pick Paid, Partial (enter Amount Paid Now), or Credit before clicking Confirm Sale.",
+      targetSelector: "#confirmSaleBtn, #confirm-sale-btn, button[onclick*='confirmSale']",
+      pageHref: "index.html",
+    },
+    {
+      title: "2. Inventory & Stock Movements",
+      text: "Add new products with SKU, price, and opening stock, or click + Restock to add stock. Stock quantities calculate automatically from stock_movements.",
+      targetSelector: "#inventoryBody, #inventory-body, #stockBody",
+      pageHref: "inventory.html",
+    },
+    {
+      title: "3. Clients & Debt Repayments",
+      text: "Any unpaid portion from Partial or Credit sales adds to a client's Balance Due. On Clients, enter an amount and click Pay for a partial repayment, or click Settle All to clear the balance.",
+      targetSelector: "#clientsList, #clientsBody, #clients-table-body",
+      pageHref: "clients.html",
+    },
+    {
+      title: "4. History Logs",
+      text: "Check Recent Sales History for payment statuses and amounts paid, Stock Movements Log for positive/negative deltas, and Debt Payments Log for client repayments.",
+      targetSelector: "#salesHistoryBody, #historyBody, #debtPaymentsBody",
+      pageHref: "history.html",
+    },
+  ];
+
+  let tourIndex = -1;
+
+  function clearTourHighlight() {
+    document.querySelectorAll(".sf-tour-highlight").forEach((el) => {
+      el.classList.remove("sf-tour-highlight");
+      el.style.outline = "";
+      el.style.outlineOffset = "";
+    });
+  }
+
+  function renderTourStep(msgBox, stepIdx) {
+    clearTourHighlight();
+    if (stepIdx < 0 || stepIdx >= tourSteps.length) {
+      tourIndex = -1;
+      return;
+    }
+
+    tourIndex = stepIdx;
+    const step = tourSteps[tourIndex];
+    const target = step.targetSelector ? document.querySelector(step.targetSelector) : null;
+
+    if (target) {
+      target.classList.add("sf-tour-highlight");
+      target.style.outline = "3px solid #7c3aed";
+      target.style.outlineOffset = "3px";
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    const isLast = tourIndex === tourSteps.length - 1;
+    const currentPath = (window.location.pathname || "").toLowerCase();
+    const onTargetPage = !step.pageHref || currentPath.endsWith(`/${step.pageHref}`) || (step.pageHref === "index.html" && (currentPath === "/" || currentPath === ""));
+
+    msgBox.innerHTML += `
+      <div class="sf-tour-card" style="margin-bottom:10px;background:linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);border:1px solid #c4b5fd;color:#1e1b4b;padding:11px 12px;border-radius:12px;">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;color:#4c1d95;">${escapeHtml(step.title)}</div>
+        <div style="font-size:13px;line-height:1.45;">${escapeHtml(step.text)}</div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="sf-tour-next" style="padding:5px 11px;border:none;border-radius:8px;background:linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);color:#fff;font-size:12px;font-weight:700;cursor:pointer;">
+            ${isLast ? "Finish Tour" : "Next Step"}
+          </button>
+          ${
+            !onTargetPage && step.pageHref
+              ? `<a href="${escapeHtml(step.pageHref)}" style="font-size:12px;font-weight:600;color:#2563eb;text-decoration:underline;">Open ${escapeHtml(step.pageHref)}</a>`
+              : ""
+          }
+          <button type="button" class="sf-tour-stop" style="padding:5px 9px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#475569;font-size:12px;cursor:pointer;">Exit</button>
+        </div>
+      </div>
+    `;
+    msgBox.scrollTop = msgBox.scrollHeight;
+
+    const latestCard = msgBox.querySelector(".sf-tour-card:last-child");
+    latestCard?.querySelector(".sf-tour-next")?.addEventListener("click", () => {
+      if (isLast) {
+        clearTourHighlight();
+        tourIndex = -1;
+        msgBox.innerHTML += `
+          <div style="margin-bottom:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:8px 12px;border-radius:10px;font-size:12.5px;">
+            Tour complete! Ask any question anytime or click <strong>Take a Tour</strong> to replay.
+          </div>
+        `;
+        msgBox.scrollTop = msgBox.scrollHeight;
+      } else {
+        renderTourStep(msgBox, tourIndex + 1);
+      }
+    });
+
+    latestCard?.querySelector(".sf-tour-stop")?.addEventListener("click", () => {
+      clearTourHighlight();
+      tourIndex = -1;
+    });
+  }
+
   const btn = document.createElement("button");
   btn.id = "sfAiToggleBtn";
   btn.type = "button";
@@ -744,7 +844,7 @@ function ensureAiGuideWidget() {
     bottom: 78px;
     right: 22px;
     z-index: 99985;
-    width: 375px;
+    width: 380px;
     max-width: calc(100vw - 32px);
     background: #ffffff;
     color: #0f172a;
@@ -755,26 +855,31 @@ function ensureAiGuideWidget() {
   `;
 
   panel.innerHTML = `
-    <div style="background:linear-gradient(135deg, #1d4ed8 0%, #6d28d9 100%);color:#ffffff;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;">
+    <div style="background:linear-gradient(135deg, #1d4ed8 0%, #6d28d9 100%);color:#ffffff;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
       <div style="display:flex;align-items:center;gap:8px;">
         <span style="font-size:16px;">✨</span>
         <strong style="font-size:15px;">StockFlow AI Guide</strong>
       </div>
-      <button id="sfAiCloseBtn" type="button" aria-label="Close AI Guide" style="background:rgba(255,255,255,0.16);border:none;color:#ffffff;width:26px;height:26px;border-radius:999px;font-size:15px;line-height:1;cursor:pointer;">✕</button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button id="sfStartTourBtn" type="button" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#ffffff;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;">Take a Tour</button>
+        <button id="sfAiCloseBtn" type="button" aria-label="Close AI Guide" style="background:rgba(255,255,255,0.16);border:none;color:#ffffff;width:26px;height:26px;border-radius:999px;font-size:15px;line-height:1;cursor:pointer;">✕</button>
+      </div>
     </div>
-    <div id="sfAiMessages" style="padding:14px;max-height:260px;overflow-y:auto;font-size:13.5px;line-height:1.5;color:#1e293b;background:linear-gradient(180deg, #f8faff 0%, #ffffff 100%);">
+    <div id="sfAiMessages" style="padding:14px;max-height:270px;overflow-y:auto;font-size:13.5px;line-height:1.5;color:#1e293b;background:linear-gradient(180deg, #f8faff 0%, #ffffff 100%);">
       <div style="background:#eef2ff;border:1px solid #c7d2fe;color:#312e81;padding:10px 12px;border-radius:10px;margin-bottom:8px;">
-        Ask me how to handle partial/credit sales, client repayments, restocking, or POS checkout.
+        Click <strong>Take a Tour</strong> above for a guided walkthrough, or ask about partial/credit sales, repayments, restocking, or POS checkout.
       </div>
     </div>
     <form id="sfAiForm" style="display:flex;gap:8px;padding:12px;border-top:1px solid #e2e8f0;background:#ffffff;">
-      <input id="sfAiInput" type="text" placeholder="Ask StockFlow AI..." style="flex:1;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13.5px;outline:none;" />
+      <input id="sfAiInput" type="text" placeholder="Ask StockFlow AI or type 'tour'..." style="flex:1;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13.5px;outline:none;" />
       <button type="submit" style="padding:9px 14px;border:none;border-radius:10px;background:linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);color:#ffffff;font-weight:700;font-size:13px;cursor:pointer;">Send</button>
     </form>
   `;
 
   document.body.appendChild(panel);
   document.body.appendChild(btn);
+
+  const msgBox = panel.querySelector("#sfAiMessages");
 
   btn.addEventListener("click", () => {
     panel.style.display = panel.style.display === "none" ? "block" : "none";
@@ -785,12 +890,16 @@ function ensureAiGuideWidget() {
 
   panel.querySelector("#sfAiCloseBtn").addEventListener("click", () => {
     panel.style.display = "none";
+    clearTourHighlight();
+  });
+
+  panel.querySelector("#sfStartTourBtn").addEventListener("click", () => {
+    renderTourStep(msgBox, 0);
   });
 
   panel.querySelector("#sfAiForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = panel.querySelector("#sfAiInput");
-    const msgBox = panel.querySelector("#sfAiMessages");
     const prompt = (input.value || "").trim();
     if (!prompt) return;
 
@@ -803,6 +912,11 @@ function ensureAiGuideWidget() {
       </div>
     `;
     msgBox.scrollTop = msgBox.scrollHeight;
+
+    if (/^(take a )?tour$/i.test(prompt) || /give me a tour/i.test(prompt)) {
+      renderTourStep(msgBox, 0);
+      return;
+    }
 
     try {
       const data = await api("/api/assistant", {
