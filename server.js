@@ -151,6 +151,11 @@ const movementCreateSchema = z.object({
   reference_id: z.string().uuid().nullable().optional(),
 });
 
+const paymentCreateSchema = z.object({
+  amount: z.coerce.number().positive("Payment amount must be greater than 0"),
+  note: z.string().trim().max(250).nullable().optional(),
+});
+
 app.get("/api/products", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin
@@ -209,29 +214,6 @@ app.patch("/api/products/:id", requireAuth, async (req, res) => {
     return res.status(200).json(data);
   } catch (err) {
     console.error("PATCH /api/products/:id error:", err);
-    return res.status(500).json({ error: "Failed to update product" });
-  }
-});
-
-app.post("/api/products/:id", requireAuth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const updates = { ...req.body };
-    delete updates.id;
-    delete updates.owner_id;
-
-    const { data, error } = await supabaseAdmin
-      .from("products")
-      .update(updates)
-      .eq("id", id)
-      .eq("owner_id", req.user.id)
-      .select()
-      .single();
-
-    if (error) return res.status(400).json({ error: error.message });
-    return res.status(200).json(data);
-  } catch (err) {
-    console.error("POST /api/products/:id error:", err);
     return res.status(500).json({ error: "Failed to update product" });
   }
 });
@@ -341,22 +323,90 @@ app.patch("/api/clients/:id", requireAuth, async (req, res) => {
   }
 });
 
+app.post("/api/clients/:id/payments", requireAuth, async (req, res) => {
+  try {
+    const parsed = paymentCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid payment amount",
+      });
+    }
+
+    const { id } = req.params;
+    const { data: newBalance, error } = await supabaseAdmin.rpc(
+      "record_client_payment",
+      {
+        p_owner_id: req.user.id,
+        p_client_id: id,
+        p_amount: parsed.data.amount,
+        p_note: parsed.data.note || "Client repayment",
+      }
+    );
+
+    if (error) return res.status(400).json({ error: error.message });
+    return res.status(200).json({ balance_due: Number(newBalance ?? 0) });
+  } catch (err) {
+    console.error("POST /api/clients/:id/payments error:", err);
+    return res.status(500).json({ error: "Failed to record client payment" });
+  }
+});
+
 app.post("/api/clients/:id/settle", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const { data, error } = await supabaseAdmin
+    const { data: client, error: fetchErr } = await supabaseAdmin
       .from("clients")
-      .update({ balance_due: 0 })
+      .select("balance_due")
       .eq("id", id)
       .eq("owner_id", req.user.id)
-      .select()
+      .single();
+
+    if (fetchErr || !client) {
+      return res.status(404).json({ error: "Client not found" });
+    }
+
+    const currentBalance = Number(client.balance_due || 0);
+    if (currentBalance > 0) {
+      const { error: rpcErr } = await supabaseAdmin.rpc("record_client_payment", {
+        p_owner_id: req.user.id,
+        p_client_id: id,
+        p_amount: currentBalance,
+        p_note: "Full balance settlement",
+      });
+      if (rpcErr) return res.status(400).json({ error: rpcErr.message });
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from("clients")
+      .select("*")
+      .eq("id", id)
+      .eq("owner_id", req.user.id)
       .single();
 
     if (error) return res.status(400).json({ error: error.message });
     return res.status(200).json(data);
   } catch (err) {
     console.error("POST /api/clients/:id/settle error:", err);
-    return res.status(500).json({ error: "Failed to settle client" });
+    return res.status(500).json({ error: "Failed to settle client balance" });
+  }
+});
+
+app.get("/api/client-payments", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("client_payments")
+      .select("*")
+      .eq("owner_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      if (error.code === "42P01") return res.status(200).json([]);
+      return res.status(400).json({ error: error.message });
+    }
+    return res.status(200).json(data || []);
+  } catch (err) {
+    console.error("GET /api/client-payments error:", err);
+    return res.status(500).json({ error: "Failed to load debt payments" });
   }
 });
 
@@ -367,49 +417,34 @@ app.post("/api/pos", requireAuth, async (req, res) => {
     const clientId = req.body.client_id || null;
     const rawPaid = Number(req.body.amount_paid ?? 0);
 
-    if (items.length > 0) {
-      const normalizedItems = items.map((item) => ({
-        product_id: item.product_id || item.id,
-        qty: Number(item.qty || 1),
-      }));
-
-      const { data: saleId, error: rpcError } = await supabaseAdmin.rpc(
-        "confirm_sale",
-        {
-          p_owner_id: req.user.id,
-          p_client_id: clientId,
-          p_payment_status: paymentStatus,
-          p_amount_paid: rawPaid,
-          p_items: normalizedItems,
-        }
-      );
-
-      if (rpcError) return res.status(400).json({ error: rpcError.message });
-      return res.status(201).json({ id: saleId, status: "confirmed" });
+    if ((paymentStatus === "credit" || paymentStatus === "partial") && !clientId) {
+      return res.status(400).json({
+        error: "Please select a client for credit or partial sales",
+      });
     }
 
-    const totalAmount = Number(req.body.total_amount ?? req.body.total ?? 0);
-    const amountPaid =
-      paymentStatus === "paid"
-        ? totalAmount
-        : paymentStatus === "credit"
-        ? 0
-        : Math.max(0, Math.min(totalAmount, rawPaid));
+    if (items.length === 0) {
+      return res.status(400).json({ error: "Cart cannot be empty" });
+    }
 
-    const { data, error } = await supabaseAdmin
-      .from("sales")
-      .insert({
-        owner_id: req.user.id,
-        client_id: clientId,
-        total_amount: totalAmount,
-        amount_paid: amountPaid,
-        payment_status: paymentStatus,
-      })
-      .select()
-      .single();
+    const normalizedItems = items.map((item) => ({
+      product_id: item.product_id || item.id,
+      qty: Number(item.qty || 1),
+    }));
 
-    if (error) return res.status(400).json({ error: error.message });
-    return res.status(201).json(data);
+    const { data: saleId, error: rpcError } = await supabaseAdmin.rpc(
+      "confirm_sale",
+      {
+        p_owner_id: req.user.id,
+        p_client_id: clientId,
+        p_payment_status: paymentStatus,
+        p_amount_paid: paymentStatus === "credit" ? 0 : rawPaid,
+        p_items: normalizedItems,
+      }
+    );
+
+    if (rpcError) return res.status(400).json({ error: rpcError.message });
+    return res.status(201).json({ id: saleId, status: "confirmed" });
   } catch (err) {
     console.error("POST /api/pos error:", err);
     return res.status(500).json({ error: "Failed to record POS sale" });
@@ -445,7 +480,8 @@ app.post("/api/assistant", requireAuth, async (req, res) => {
       return res.status(400).json({ error: "Invalid AI request" });
     }
 
-    const userText = parsed.data.prompt || parsed.data.message || "Give a short overview of StockFlow.";
+    const userText =
+      parsed.data.prompt || parsed.data.message || "Give a short overview of StockFlow.";
     const prompt = parsed.data.context
       ? `Context:\n${parsed.data.context}\n\nQuestion:\n${userText}`
       : userText;
