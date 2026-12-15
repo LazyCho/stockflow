@@ -92,7 +92,6 @@ function ensureArray(payload, key) {
   return [];
 }
 
-// Read stock consistently across possible field names so UI never displays "undefined"
 function getStockValue(product = {}) {
   const candidates = [
     product.stock,
@@ -113,7 +112,7 @@ function getStockValue(product = {}) {
 
 function getClientBalance(client = {}) {
   if (client.settled === true) return 0;
-  const raw = client.balance ?? client.debt ?? client.amount_owed ?? 0;
+  const raw = client.balance_due ?? client.balance ?? client.debt ?? client.amount_owed ?? 0;
   const num = Number(raw);
   return Number.isFinite(num) ? num : 0;
 }
@@ -145,6 +144,81 @@ async function handleAuthSubmit(mode, email, password) {
   return result;
 }
 
+function bindAuthUi() {
+  const form = document.querySelector("#loginForm");
+  if (!form) return;
+
+  const titleEl = document.querySelector("#authTitle");
+  const submitBtn = document.querySelector("#authSubmitBtn");
+  const tabSignIn = document.querySelector("#tabSignIn");
+  const tabSignUp = document.querySelector("#tabSignUp");
+  const switchBtn = document.querySelector("#switchModeBtn");
+  const switchPrompt = document.querySelector("#switchPrompt");
+  const confirmRow = document.querySelector("#confirmPasswordRow");
+  const confirmInput = document.querySelector("#confirmPassword");
+  const msgEl = document.querySelector("#authMessage");
+
+  let mode = form.dataset.mode === "signup" ? "signup" : "login";
+
+  const showMessage = (text, type = "info") => {
+    if (!msgEl) return;
+    msgEl.hidden = false;
+    msgEl.textContent = text;
+    msgEl.className = `auth-message ${type}`;
+  };
+
+  const setMode = (nextMode) => {
+    mode = nextMode === "signup" ? "signup" : "login";
+    form.dataset.mode = mode;
+    const isSignup = mode === "signup";
+    if (titleEl) titleEl.textContent = isSignup ? "Create StockFlow Account" : "StockFlow Sign In";
+    if (submitBtn) submitBtn.textContent = isSignup ? "Create Account" : "Sign In";
+    if (tabSignIn) {
+      tabSignIn.classList.toggle("active", !isSignup);
+      tabSignIn.setAttribute("aria-selected", String(!isSignup));
+    }
+    if (tabSignUp) {
+      tabSignUp.classList.toggle("active", isSignup);
+      tabSignUp.setAttribute("aria-selected", String(isSignup));
+    }
+    if (confirmRow) confirmRow.hidden = !isSignup;
+    if (confirmInput) confirmInput.required = isSignup;
+    if (switchPrompt) switchPrompt.textContent = isSignup ? "Already have an account?" : "Need an account?";
+    if (switchBtn) switchBtn.textContent = isSignup ? "Sign in" : "Sign up with email";
+  };
+
+  tabSignIn?.addEventListener("click", () => setMode("login"));
+  tabSignUp?.addEventListener("click", () => setMode("signup"));
+  switchBtn?.addEventListener("click", () => setMode(mode === "login" ? "signup" : "login"));
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = document.querySelector("#email")?.value?.trim() || "";
+    const password = document.querySelector("#password")?.value || "";
+    const confirmPassword = confirmInput?.value || "";
+
+    if (mode === "signup" && password !== confirmPassword) {
+      showMessage("Passwords do not match.", "error");
+      return;
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await handleAuthSubmit(mode, email, password);
+      if (res?.session?.access_token) {
+        showMessage("Success! Redirecting...", "success");
+        window.location.href = "index.html";
+      } else {
+        showMessage(res?.message || "Account created. Check your email or sign in.", "info");
+      }
+    } catch (err) {
+      showMessage(err.message, "error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
 // Data loaders
 async function loadProducts() {
   const data = await api("/products", { method: "GET" });
@@ -168,6 +242,7 @@ async function loadHistory() {
 function renderTable(products = state.products) {
   const list = Array.isArray(products) ? products : [];
   const tbody =
+    document.querySelector("#inventoryBody") ||
     document.querySelector("#inventory-table-body") ||
     document.querySelector("#stock-table-body") ||
     document.querySelector("table tbody");
@@ -177,8 +252,9 @@ function renderTable(products = state.products) {
   tbody.innerHTML = "";
   list.forEach((item) => {
     const stock = getStockValue(item);
-    const price = Number(item.price ?? item.unit_price ?? 0);
-    const statusLabel = stock > 0 ? "In Stock" : "Out of Stock";
+    const price = Number(item.unit_price ?? item.price ?? 0);
+    const threshold = Number(item.low_stock_threshold ?? 5);
+    const statusLabel = stock <= 0 ? "Out of Stock" : stock <= threshold ? "Low Stock" : "In Stock";
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
@@ -188,7 +264,7 @@ function renderTable(products = state.products) {
       <td>${stock}</td>
       <td>${statusLabel}</td>
       <td>
-        <button type="button" class="btn-restock" data-id="${escapeHtml(item.id)}">+ Restock</button>
+        <button type="button" class="btn-sm btn-restock" data-id="${escapeHtml(item.id)}">+ Restock</button>
       </td>
     `;
 
@@ -214,25 +290,110 @@ function renderTable(products = state.products) {
 }
 
 async function createProduct(payload) {
-  const stockNum = getStockValue(payload);
   const body = {
-    name: payload.name,
-    sku: payload.sku,
-    price: Number(payload.price || 0),
-    stock: stockNum,
-    quantity: stockNum,
+    sku: String(payload.sku || "").trim(),
+    name: String(payload.name || "").trim(),
+    unit_price: Number(payload.unit_price ?? payload.price ?? 0),
+    low_stock_threshold: Number(payload.low_stock_threshold ?? 5),
   };
+
   const created = await api("/products", {
     method: "POST",
     body: JSON.stringify(body),
   });
+
   await loadProducts();
   renderTable(state.products);
   renderPosCatalog(state.products);
   return created;
 }
 
-// Clients rendering & "Settled" button action
+function bindProductForm() {
+  const form = document.querySelector("#addProductForm");
+  if (!form) return;
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nameInput = document.querySelector("#prodName");
+    const skuInput = document.querySelector("#prodSku");
+    const priceInput = document.querySelector("#prodPrice");
+    const thresholdInput = document.querySelector("#prodThreshold");
+
+    const name = nameInput?.value?.trim() || "";
+    const sku = skuInput?.value?.trim() || "";
+    const unit_price = Number(priceInput?.value ?? 0);
+    const low_stock_threshold = Number(thresholdInput?.value ?? 5);
+
+    if (!name || !sku) {
+      alert("Please enter both an item name and SKU.");
+      return;
+    }
+
+    const submitBtn = form.querySelector("button[type='submit']");
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      await createProduct({ name, sku, unit_price, low_stock_threshold });
+      form.reset();
+      if (thresholdInput) thresholdInput.value = "5";
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
+// Clients rendering & creation
+async function createClient(payload) {
+  const body = {
+    name: String(payload.name || "").trim(),
+    phone: payload.phone ? String(payload.phone).trim() : null,
+    balance_due: Number(payload.balance_due ?? 0),
+  };
+
+  const created = await api("/clients", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+  await loadClients();
+  renderClients(state.clients);
+  renderClientSelect(state.clients);
+  return created;
+}
+
+function bindClientForm() {
+  const form = document.querySelector("#addClientForm");
+  if (!form) return;
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nameInput = document.querySelector("#clientName");
+    const phoneInput = document.querySelector("#clientPhone");
+
+    const name = nameInput?.value?.trim() || "";
+    const phone = phoneInput?.value?.trim() || null;
+
+    if (!name) {
+      alert("Please enter the client's full name.");
+      return;
+    }
+
+    const submitBtn = form.querySelector("button[type='submit']");
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      await createClient({ name, phone, balance_due: 0 });
+      form.reset();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
 async function settleClient(clientId) {
   await api(`/clients/${clientId}/settle`, {
     method: "POST",
@@ -244,49 +405,54 @@ async function settleClient(clientId) {
 
 function renderClients(clients = state.clients) {
   const list = Array.isArray(clients) ? clients : [];
-  const container =
-    document.querySelector("#clients-list") ||
-    document.querySelector("#clients-table-body") ||
-    document.querySelector("[data-clients-container]");
+  const containers = Array.from(
+    document.querySelectorAll(
+      "#clientsBody, #clients-list, #clients-table-body, [data-clients-container]"
+    )
+  );
 
-  if (!container) return;
+  if (!containers.length) return;
 
-  container.innerHTML = "";
-  list.forEach((client) => {
-    const balance = getClientBalance(client);
-    const isSettled = client.settled === true || balance <= 0;
+  containers.forEach((container) => {
+    const isTableBody = container.tagName === "TBODY";
+    container.innerHTML = "";
 
-    const row = document.createElement(container.tagName === "TBODY" ? "tr" : "div");
-    row.className = "client-row";
-    row.innerHTML = `
-      <td>${escapeHtml(client.name || client.full_name || "Client")}</td>
-      <td>${escapeHtml(client.phone || client.phone_number || "-")}</td>
-      <td>${formatMoney(balance)}</td>
-      <td>${isSettled ? "Settled" : "Unsettled"}</td>
-      <td>
-        <button type="button" class="btn-settled" data-id="${escapeHtml(client.id)}" ${isSettled ? "disabled" : ""}>
-          ${isSettled ? "Settled" : "Mark Settled"}
-        </button>
-      </td>
-    `;
+    list.forEach((client) => {
+      const balance = getClientBalance(client);
+      const isSettled = client.settled === true || balance <= 0;
 
-    const settleBtn = row.querySelector(".btn-settled");
-    if (settleBtn && client.id !== undefined) {
-      settleBtn.addEventListener("click", async () => {
-        try {
-          await settleClient(client.id);
-        } catch (err) {
-          alert(err.message);
-        }
-      });
-    }
+      const row = document.createElement(isTableBody ? "tr" : "div");
+      row.className = "client-row";
+      row.innerHTML = `
+        <td>${escapeHtml(client.name || client.full_name || "Client")}</td>
+        <td>${escapeHtml(client.phone || client.phone_number || "-")}</td>
+        <td>${formatMoney(balance)}</td>
+        <td>
+          <button type="button" class="btn-sm btn-settled" data-id="${escapeHtml(client.id)}" ${isSettled ? "disabled" : ""}>
+            ${isSettled ? "Settled" : "Mark Settled"}
+          </button>
+        </td>
+      `;
 
-    container.appendChild(row);
+      const settleBtn = row.querySelector(".btn-settled");
+      if (settleBtn && client.id !== undefined) {
+        settleBtn.addEventListener("click", async () => {
+          try {
+            await settleClient(client.id);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      }
+
+      container.appendChild(row);
+    });
   });
 }
 
 function renderClientSelect(clients = state.clients) {
   const select =
+    document.querySelector("#saleClient") ||
     document.querySelector("#pos-client-select") ||
     document.querySelector("select[name='client_id']") ||
     document.querySelector("#clientSelect");
@@ -305,6 +471,7 @@ function renderClientSelect(clients = state.clients) {
 // POS catalog, cart & sale confirmation
 function renderPosCatalog(products = state.products) {
   const catalog =
+    document.querySelector("#posCatalog") ||
     document.querySelector("#pos-catalog") ||
     document.querySelector("#catalog-items") ||
     document.querySelector("[data-pos-catalog]");
@@ -315,13 +482,14 @@ function renderPosCatalog(products = state.products) {
 
   list.forEach((product) => {
     const stock = getStockValue(product);
-    const price = Number(product.price ?? product.unit_price ?? 0);
-    const card = document.createElement("div");
-    card.className = "pos-item-card";
+    const price = Number(product.unit_price ?? product.price ?? 0);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "item-tile";
     card.innerHTML = `
-      <div class="pos-item-name">${escapeHtml(product.name || "Item")}</div>
-      <div class="pos-item-price">${formatMoney(price)}</div>
-      <div class="pos-item-stock">Stock: ${stock}</div>
+      <strong>${escapeHtml(product.name || "Item")}</strong>
+      <span class="item-price">${formatMoney(price)}</span>
+      <span class="item-stock">Stock: ${stock}</span>
     `;
     card.addEventListener("click", () => addToCart(product));
     catalog.appendChild(card);
@@ -329,6 +497,7 @@ function renderPosCatalog(products = state.products) {
 }
 
 function addToCart(product) {
+  const price = Number(product.unit_price ?? product.price ?? 0);
   const existing = state.cart.find((item) => item.id === product.id);
   if (existing) {
     existing.qty += 1;
@@ -336,7 +505,7 @@ function addToCart(product) {
     state.cart.push({
       id: product.id,
       name: product.name || "Item",
-      price: Number(product.price ?? product.unit_price ?? 0),
+      price,
       qty: 1,
     });
   }
@@ -344,17 +513,21 @@ function addToCart(product) {
 }
 
 function renderCart() {
+  const cartBody = document.querySelector("#cartBody");
   const cartContainer =
+    cartBody ||
     document.querySelector("#pos-cart-items") ||
     document.querySelector("#cart-items") ||
     document.querySelector("[data-cart-items]");
 
   const totalEl =
+    document.querySelector("#grandTotalVal") ||
     document.querySelector("#pos-grand-total") ||
     document.querySelector("#grand-total") ||
     document.querySelector("[data-grand-total]");
 
   const subtotalEl =
+    document.querySelector("#subtotalVal") ||
     document.querySelector("#pos-subtotal") ||
     document.querySelector("#subtotal");
 
@@ -363,10 +536,22 @@ function renderCart() {
   if (cartContainer) {
     cartContainer.innerHTML = "";
     state.cart.forEach((item) => {
-      const el = document.createElement("div");
-      el.className = "cart-row";
-      el.textContent = `${item.name} x${item.qty} — ${formatMoney(item.price * item.qty)}`;
-      cartContainer.appendChild(el);
+      if (cartBody) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeHtml(item.name)}</td>
+          <td>${item.qty}</td>
+          <td>${formatMoney(item.price)}</td>
+          <td>${formatMoney(item.price * item.qty)}</td>
+          <td></td>
+        `;
+        cartBody.appendChild(tr);
+      } else {
+        const el = document.createElement("div");
+        el.className = "cart-row";
+        el.textContent = `${item.name} x${item.qty} — ${formatMoney(item.price * item.qty)}`;
+        cartContainer.appendChild(el);
+      }
     });
   }
 
@@ -382,41 +567,24 @@ async function confirmSale() {
 
   const total = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const clientId = state.selectedClientId || null;
-  const isCredit = state.paymentStatus === "credit" || state.paymentStatus === "unpaid";
+  const status = state.paymentStatus || "paid";
+  const amountPaidInput = document.querySelector("#amountPaid");
+  const amountPaid =
+    status === "paid"
+      ? total
+      : status === "credit"
+      ? 0
+      : Math.max(0, Math.min(total, Number(amountPaidInput?.value || 0)));
 
   await api("/pos", {
     method: "POST",
     body: JSON.stringify({
       client_id: clientId,
-      payment_method: isCredit ? "credit" : "cash",
-      total,
-      items: state.cart,
+      total_amount: total,
+      amount_paid: amountPaid,
+      payment_status: status,
     }),
   });
-
-  // Decrement stock in Supabase products if possible
-  for (const cartItem of state.cart) {
-    const prod = state.products.find((p) => p.id === cartItem.id);
-    if (prod && prod.id !== undefined) {
-      const nextStock = Math.max(0, getStockValue(prod) - cartItem.qty);
-      await api(`/products/${prod.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ stock: nextStock, quantity: nextStock }),
-      });
-    }
-  }
-
-  // Add debt/balance to selected client when sale is on credit
-  if (clientId && isCredit) {
-    const client = state.clients.find((c) => String(c.id) === String(clientId));
-    if (client) {
-      const nextBalance = getClientBalance(client) + total;
-      await api(`/clients/${clientId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ balance: nextBalance, debt: nextBalance, settled: false }),
-      });
-    }
-  }
 
   state.cart = [];
   renderCart();
@@ -430,6 +598,7 @@ async function confirmSale() {
 // History rendering
 function renderHistory(historyList = state.history) {
   const container =
+    document.querySelector("#salesHistoryBody") ||
     document.querySelector("#history-list") ||
     document.querySelector("#history-table-body") ||
     document.querySelector("[data-history-container]");
@@ -439,13 +608,18 @@ function renderHistory(historyList = state.history) {
   container.innerHTML = "";
 
   rows.forEach((entry) => {
+    const clientName =
+      state.clients.find((c) => String(c.id) === String(entry.client_id))?.name ||
+      "Walk-in Client";
+    const dateStr = entry.created_at ? new Date(entry.created_at).toLocaleString() : "";
     const el = document.createElement(container.tagName === "TBODY" ? "tr" : "div");
     el.className = "history-row";
-    const dateStr = entry.created_at ? new Date(entry.created_at).toLocaleString() : "";
     el.innerHTML = `
+      <td>${escapeHtml(clientName)}</td>
+      <td>${escapeHtml(entry.payment_status || entry.payment_method || "paid")}</td>
+      <td>${formatMoney(entry.amount_paid ?? entry.total ?? 0)}</td>
+      <td>${formatMoney(entry.total_amount ?? entry.total ?? 0)}</td>
       <td>${escapeHtml(dateStr)}</td>
-      <td>${escapeHtml(entry.payment_method || "cash")}</td>
-      <td>${formatMoney(entry.total ?? entry.amount ?? 0)}</td>
     `;
     container.appendChild(el);
   });
@@ -461,18 +635,10 @@ async function askAssistant(promptText, contextText = "") {
 }
 
 function bindAssistantUi() {
-  const askBtn =
-    document.querySelector("#ai-ask-btn") ||
-    document.querySelector("[data-ai-ask]");
-  const input =
-    document.querySelector("#ai-prompt-input") ||
-    document.querySelector("[data-ai-input]");
-  const output =
-    document.querySelector("#ai-response") ||
-    document.querySelector("[data-ai-output]");
-  const tourBtn =
-    document.querySelector("#first-time-tour-btn") ||
-    document.querySelector("[data-first-time-tour]");
+  const askBtn = document.querySelector("#ai-ask-btn") || document.querySelector("[data-ai-ask]");
+  const input = document.querySelector("#ai-prompt-input") || document.querySelector("[data-ai-input]");
+  const output = document.querySelector("#ai-response") || document.querySelector("[data-ai-output]");
+  const tourBtn = document.querySelector("#first-time-tour-btn") || document.querySelector("[data-first-time-tour]");
 
   const runPrompt = async (text) => {
     if (!text || !text.trim()) return;
@@ -504,9 +670,13 @@ function bindAssistantUi() {
 
 // Page initialization
 async function init() {
+  bindAuthUi();
   bindAssistantUi();
+  bindClientForm();
+  bindProductForm();
 
   const confirmSaleBtn =
+    document.querySelector("#confirmSaleBtn") ||
     document.querySelector("#confirm-sale-btn") ||
     document.querySelector("[data-confirm-sale]");
   if (confirmSaleBtn) {
@@ -520,6 +690,7 @@ async function init() {
   }
 
   const clientSelect =
+    document.querySelector("#saleClient") ||
     document.querySelector("#pos-client-select") ||
     document.querySelector("select[name='client_id']");
   if (clientSelect) {
@@ -529,15 +700,24 @@ async function init() {
   }
 
   const paymentSelect =
+    document.querySelector("#paymentStatus") ||
     document.querySelector("#pos-payment-select") ||
     document.querySelector("select[name='payment_method']");
+  const amountPaidRow = document.querySelector("#amountPaidRow");
   if (paymentSelect) {
+    state.paymentStatus = paymentSelect.value || "paid";
     paymentSelect.addEventListener("change", (e) => {
       state.paymentStatus = e.target.value;
+      if (amountPaidRow) {
+        amountPaidRow.style.display = state.paymentStatus === "partial" ? "block" : "none";
+      }
     });
   }
 
   if (!getToken()) {
+    if (document.body?.dataset?.page !== "login") {
+      window.location.href = "login.html";
+    }
     return;
   }
 
@@ -562,6 +742,7 @@ window.StockFlowApp = {
   loadProducts,
   createProduct,
   loadClients,
+  createClient,
   settleClient,
   confirmSale,
   loadHistory,
