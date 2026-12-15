@@ -46,12 +46,12 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 // 4. Security, rate limiting, and body parsing middleware
 app.use(
   helmet({
-    contentSecurityPolicy: false, // Adjust if you serve inline scripts/styles on your frontend
+    contentSecurityPolicy: false,
   })
 );
 
 const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
+  windowMs: 15 * 60 * 1000,
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
@@ -69,7 +69,7 @@ app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok", service: "stockflow" });
 });
 
-// 6. Server-side Auth routes (avoids client-side ERR_CONNECTION_RESET issues)
+// 6. Server-side Auth routes
 const authSchema = z.object({
   email: z.string().email("Please enter a valid email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
@@ -196,8 +196,8 @@ app.post("/api/ai/guide", requireAuth, async (req, res) => {
   }
 });
 
-// 8. Fallback for frontend pages (e.g., index.html / login.html)
-app.get("*", (req, res) => {
+// 8. Express 5 safe fallback for frontend routes
+app.use((req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API route not found" });
   }
