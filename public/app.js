@@ -1,639 +1,569 @@
+const TOKEN_KEY = "stockflow_access_token";
+const USER_KEY = "stockflow_user";
+
 const state = {
-  items: [],
+  products: [],
   clients: [],
+  history: [],
   cart: [],
-  token: localStorage.getItem("sb_access_token") || "",
-  userEmail: localStorage.getItem("sb_user_email") || "Owner"
+  selectedClientId: "",
+  paymentStatus: "paid",
 };
 
-function esc(str = "") {
-  return String(str).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  }[c]));
+// Safely build /api/... URLs without ever producing /api/api/...
+function apiUrl(endpoint) {
+  const clean = String(endpoint || "").trim();
+  if (clean.startsWith("http://") || clean.startsWith("https://")) {
+    return clean;
+  }
+  const withoutDuplicateApi = clean.replace(/^\/?api\/api(\/|$)/, "/api$1");
+  if (withoutDuplicateApi.startsWith("/api/")) {
+    return withoutDuplicateApi;
+  }
+  if (withoutDuplicateApi.startsWith("/")) {
+    return `/api${withoutDuplicateApi}`;
+  }
+  return `/api/${withoutDuplicateApi}`;
 }
 
-async function api(path, options = {}) {
-  const res = await fetch(path, {
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function setSession(session, user) {
+  if (session?.access_token) {
+    localStorage.setItem(TOKEN_KEY, session.access_token);
+  }
+  if (user) {
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  }
+}
+
+function clearSession() {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+// Unified API helper
+async function api(endpoint, options = {}) {
+  const url = apiUrl(endpoint);
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {}),
+  };
+
+  const token = getToken();
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(url, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
-      ...(options.headers || {})
-    }
+    headers,
   });
 
-  if (res.status === 401 && document.body.dataset.page !== "login") {
-    localStorage.removeItem("sb_access_token");
-    localStorage.removeItem("sb_user_email");
-    state.token = "";
-    window.location.href = "login.html";
-    throw new Error("Unauthorized");
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
   }
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: "Request failed" }));
-    throw new Error(err.error || "Request failed");
+    const message =
+      (data && typeof data === "object" && (data.error || data.message)) ||
+      `Request failed (${res.status})`;
+    throw new Error(message);
   }
 
-  return res.json();
+  return data;
 }
 
-function money(n) {
-  return Number(n || 0).toFixed(2);
+// Normalize array responses safely
+function ensureArray(payload, key) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === "object" && key && Array.isArray(payload[key])) {
+    return payload[key];
+  }
+  if (payload && typeof payload === "object" && Array.isArray(payload.data)) {
+    return payload.data;
+  }
+  return [];
 }
 
-function mountAssistant(page) {
-  if (page === "login") return;
+// Read stock consistently across possible field names so UI never displays "undefined"
+function getStockValue(product = {}) {
+  const candidates = [
+    product.stock,
+    product.quantity,
+    product.qty,
+    product.opening_stock,
+    product.on_hand,
+    product.onHand,
+  ];
+  for (const val of candidates) {
+    if (val !== undefined && val !== null && val !== "") {
+      const num = Number(val);
+      return Number.isFinite(num) ? num : 0;
+    }
+  }
+  return 0;
+}
 
-  const fab = document.createElement("button");
-  fab.type = "button";
-  fab.className = "ai-fab";
-  fab.innerHTML = `
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-    </svg>
-    <span>AI Guide</span>
-  `;
+function getClientBalance(client = {}) {
+  if (client.settled === true) return 0;
+  const raw = client.balance ?? client.debt ?? client.amount_owed ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : 0;
+}
 
-  const panel = document.createElement("div");
-  panel.className = "ai-panel";
-  panel.innerHTML = `
-    <div class="ai-head">
-      <span>StockFlow Assistant</span>
-      <button type="button" id="aiTourBtn" class="btn-sm">First-Time Tour</button>
-    </div>
-    <div class="ai-messages" id="aiMessages"></div>
-    <form class="ai-form" id="aiForm">
-      <input id="aiInput" type="text" placeholder="Ask how this page or stock works..." required />
-      <button class="btn-sm" type="submit">Ask</button>
-    </form>
-  `;
+function formatMoney(amount) {
+  const num = Number(amount);
+  return (Number.isFinite(num) ? num : 0).toFixed(2);
+}
 
-  document.body.append(fab, panel);
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
-  const msgBox = document.getElementById("aiMessages");
-  const appendMsg = (role, text) => {
-    const div = document.createElement("div");
-    div.className = `ai-msg ${role}`;
-    div.textContent = text;
-    msgBox.appendChild(div);
-    msgBox.scrollTop = msgBox.scrollHeight;
+// Auth handlers
+async function handleAuthSubmit(mode, email, password) {
+  const route = mode === "signup" ? "/auth/signup" : "/auth/login";
+  const result = await api(route, {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  if (result?.session) {
+    setSession(result.session, result.user);
+  }
+  return result;
+}
+
+// Data loaders
+async function loadProducts() {
+  const data = await api("/products", { method: "GET" });
+  state.products = ensureArray(data, "products");
+  return state.products;
+}
+
+async function loadClients() {
+  const data = await api("/clients", { method: "GET" });
+  state.clients = ensureArray(data, "clients");
+  return state.clients;
+}
+
+async function loadHistory() {
+  const data = await api("/history", { method: "GET" });
+  state.history = ensureArray(data, "history");
+  return state.history;
+}
+
+// Inventory rendering & actions
+function renderTable(products = state.products) {
+  const list = Array.isArray(products) ? products : [];
+  const tbody =
+    document.querySelector("#inventory-table-body") ||
+    document.querySelector("#stock-table-body") ||
+    document.querySelector("table tbody");
+
+  if (!tbody) return;
+
+  tbody.innerHTML = "";
+  list.forEach((item) => {
+    const stock = getStockValue(item);
+    const price = Number(item.price ?? item.unit_price ?? 0);
+    const statusLabel = stock > 0 ? "In Stock" : "Out of Stock";
+
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${escapeHtml(item.sku || item.code || "-")}</td>
+      <td>${escapeHtml(item.name || item.item_name || item.title || "Item")}</td>
+      <td>${formatMoney(price)}</td>
+      <td>${stock}</td>
+      <td>${statusLabel}</td>
+      <td>
+        <button type="button" class="btn-restock" data-id="${escapeHtml(item.id)}">+ Restock</button>
+      </td>
+    `;
+
+    const restockBtn = tr.querySelector(".btn-restock");
+    if (restockBtn && item.id !== undefined) {
+      restockBtn.addEventListener("click", async () => {
+        const input = window.prompt("Quantity to add:", "10");
+        const addQty = Number(input);
+        if (!Number.isFinite(addQty) || addQty <= 0) return;
+        const nextStock = stock + addQty;
+        await api(`/products/${item.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ stock: nextStock, quantity: nextStock }),
+        });
+        await loadProducts();
+        renderTable(state.products);
+        renderPosCatalog(state.products);
+      });
+    }
+
+    tbody.appendChild(tr);
+  });
+}
+
+async function createProduct(payload) {
+  const stockNum = getStockValue(payload);
+  const body = {
+    name: payload.name,
+    sku: payload.sku,
+    price: Number(payload.price || 0),
+    stock: stockNum,
+    quantity: stockNum,
+  };
+  const created = await api("/products", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  await loadProducts();
+  renderTable(state.products);
+  renderPosCatalog(state.products);
+  return created;
+}
+
+// Clients rendering & "Settled" button action
+async function settleClient(clientId) {
+  await api(`/clients/${clientId}/settle`, {
+    method: "POST",
+  });
+  await loadClients();
+  renderClients(state.clients);
+  renderClientSelect(state.clients);
+}
+
+function renderClients(clients = state.clients) {
+  const list = Array.isArray(clients) ? clients : [];
+  const container =
+    document.querySelector("#clients-list") ||
+    document.querySelector("#clients-table-body") ||
+    document.querySelector("[data-clients-container]");
+
+  if (!container) return;
+
+  container.innerHTML = "";
+  list.forEach((client) => {
+    const balance = getClientBalance(client);
+    const isSettled = client.settled === true || balance <= 0;
+
+    const row = document.createElement(container.tagName === "TBODY" ? "tr" : "div");
+    row.className = "client-row";
+    row.innerHTML = `
+      <td>${escapeHtml(client.name || client.full_name || "Client")}</td>
+      <td>${escapeHtml(client.phone || client.phone_number || "-")}</td>
+      <td>${formatMoney(balance)}</td>
+      <td>${isSettled ? "Settled" : "Unsettled"}</td>
+      <td>
+        <button type="button" class="btn-settled" data-id="${escapeHtml(client.id)}" ${isSettled ? "disabled" : ""}>
+          ${isSettled ? "Settled" : "Mark Settled"}
+        </button>
+      </td>
+    `;
+
+    const settleBtn = row.querySelector(".btn-settled");
+    if (settleBtn && client.id !== undefined) {
+      settleBtn.addEventListener("click", async () => {
+        try {
+          await settleClient(client.id);
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    }
+
+    container.appendChild(row);
+  });
+}
+
+function renderClientSelect(clients = state.clients) {
+  const select =
+    document.querySelector("#pos-client-select") ||
+    document.querySelector("select[name='client_id']") ||
+    document.querySelector("#clientSelect");
+
+  if (!select) return;
+  const list = Array.isArray(clients) ? clients : [];
+  select.innerHTML = `<option value="">Walk-in Client</option>`;
+  list.forEach((c) => {
+    const opt = document.createElement("option");
+    opt.value = c.id;
+    opt.textContent = c.name || c.full_name || `Client #${c.id}`;
+    select.appendChild(opt);
+  });
+}
+
+// POS catalog, cart & sale confirmation
+function renderPosCatalog(products = state.products) {
+  const catalog =
+    document.querySelector("#pos-catalog") ||
+    document.querySelector("#catalog-items") ||
+    document.querySelector("[data-pos-catalog]");
+
+  if (!catalog) return;
+  const list = Array.isArray(products) ? products : [];
+  catalog.innerHTML = "";
+
+  list.forEach((product) => {
+    const stock = getStockValue(product);
+    const price = Number(product.price ?? product.unit_price ?? 0);
+    const card = document.createElement("div");
+    card.className = "pos-item-card";
+    card.innerHTML = `
+      <div class="pos-item-name">${escapeHtml(product.name || "Item")}</div>
+      <div class="pos-item-price">${formatMoney(price)}</div>
+      <div class="pos-item-stock">Stock: ${stock}</div>
+    `;
+    card.addEventListener("click", () => addToCart(product));
+    catalog.appendChild(card);
+  });
+}
+
+function addToCart(product) {
+  const existing = state.cart.find((item) => item.id === product.id);
+  if (existing) {
+    existing.qty += 1;
+  } else {
+    state.cart.push({
+      id: product.id,
+      name: product.name || "Item",
+      price: Number(product.price ?? product.unit_price ?? 0),
+      qty: 1,
+    });
+  }
+  renderCart();
+}
+
+function renderCart() {
+  const cartContainer =
+    document.querySelector("#pos-cart-items") ||
+    document.querySelector("#cart-items") ||
+    document.querySelector("[data-cart-items]");
+
+  const totalEl =
+    document.querySelector("#pos-grand-total") ||
+    document.querySelector("#grand-total") ||
+    document.querySelector("[data-grand-total]");
+
+  const subtotalEl =
+    document.querySelector("#pos-subtotal") ||
+    document.querySelector("#subtotal");
+
+  const subtotal = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+
+  if (cartContainer) {
+    cartContainer.innerHTML = "";
+    state.cart.forEach((item) => {
+      const el = document.createElement("div");
+      el.className = "cart-row";
+      el.textContent = `${item.name} x${item.qty} — ${formatMoney(item.price * item.qty)}`;
+      cartContainer.appendChild(el);
+    });
+  }
+
+  if (subtotalEl) subtotalEl.textContent = formatMoney(subtotal);
+  if (totalEl) totalEl.textContent = formatMoney(subtotal);
+}
+
+async function confirmSale() {
+  if (!state.cart.length) {
+    alert("Add at least one item to the sale first.");
+    return;
+  }
+
+  const total = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const clientId = state.selectedClientId || null;
+  const isCredit = state.paymentStatus === "credit" || state.paymentStatus === "unpaid";
+
+  await api("/pos", {
+    method: "POST",
+    body: JSON.stringify({
+      client_id: clientId,
+      payment_method: isCredit ? "credit" : "cash",
+      total,
+      items: state.cart,
+    }),
+  });
+
+  // Decrement stock in Supabase products if possible
+  for (const cartItem of state.cart) {
+    const prod = state.products.find((p) => p.id === cartItem.id);
+    if (prod && prod.id !== undefined) {
+      const nextStock = Math.max(0, getStockValue(prod) - cartItem.qty);
+      await api(`/products/${prod.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ stock: nextStock, quantity: nextStock }),
+      });
+    }
+  }
+
+  // Add debt/balance to selected client when sale is on credit
+  if (clientId && isCredit) {
+    const client = state.clients.find((c) => String(c.id) === String(clientId));
+    if (client) {
+      const nextBalance = getClientBalance(client) + total;
+      await api(`/clients/${clientId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ balance: nextBalance, debt: nextBalance, settled: false }),
+      });
+    }
+  }
+
+  state.cart = [];
+  renderCart();
+  await Promise.all([loadProducts(), loadClients(), loadHistory()]);
+  renderPosCatalog(state.products);
+  renderTable(state.products);
+  renderClients(state.clients);
+  renderHistory(state.history);
+}
+
+// History rendering
+function renderHistory(historyList = state.history) {
+  const container =
+    document.querySelector("#history-list") ||
+    document.querySelector("#history-table-body") ||
+    document.querySelector("[data-history-container]");
+
+  if (!container) return;
+  const rows = Array.isArray(historyList) ? historyList : [];
+  container.innerHTML = "";
+
+  rows.forEach((entry) => {
+    const el = document.createElement(container.tagName === "TBODY" ? "tr" : "div");
+    el.className = "history-row";
+    const dateStr = entry.created_at ? new Date(entry.created_at).toLocaleString() : "";
+    el.innerHTML = `
+      <td>${escapeHtml(dateStr)}</td>
+      <td>${escapeHtml(entry.payment_method || "cash")}</td>
+      <td>${formatMoney(entry.total ?? entry.amount ?? 0)}</td>
+    `;
+    container.appendChild(el);
+  });
+}
+
+// AI Assistant handler
+async function askAssistant(promptText, contextText = "") {
+  const data = await api("/assistant", {
+    method: "POST",
+    body: JSON.stringify({ prompt: promptText, context: contextText }),
+  });
+  return data?.reply || data?.message || "";
+}
+
+function bindAssistantUi() {
+  const askBtn =
+    document.querySelector("#ai-ask-btn") ||
+    document.querySelector("[data-ai-ask]");
+  const input =
+    document.querySelector("#ai-prompt-input") ||
+    document.querySelector("[data-ai-input]");
+  const output =
+    document.querySelector("#ai-response") ||
+    document.querySelector("[data-ai-output]");
+  const tourBtn =
+    document.querySelector("#first-time-tour-btn") ||
+    document.querySelector("[data-first-time-tour]");
+
+  const runPrompt = async (text) => {
+    if (!text || !text.trim()) return;
+    if (output) output.textContent = "Thinking...";
+    try {
+      const reply = await askAssistant(text.trim(), `Page: ${window.location.pathname}`);
+      if (output) output.textContent = reply;
+    } catch (err) {
+      if (output) output.textContent = err.message;
+    }
   };
 
-  const runTour = async () => {
-    appendMsg("assistant", "Loading first-time walkthrough...");
-    try {
-      const { reply } = await api("/api/assistant", {
-        method: "POST",
-        body: JSON.stringify({ mode: "tour", page })
-      });
-      msgBox.lastChild.textContent = reply;
-      localStorage.setItem("stockflow_seen_tour", "1");
-    } catch (err) {
-      msgBox.lastChild.textContent = err.message || "Assistant unavailable.";
-    }
-  };
+  if (askBtn && input) {
+    askBtn.addEventListener("click", () => runPrompt(input.value));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runPrompt(input.value);
+      }
+    });
+  }
 
-  fab.addEventListener("click", async () => {
-    panel.classList.toggle("open");
-    if (panel.classList.contains("open") && !localStorage.getItem("stockflow_seen_tour")) {
-      await runTour();
-    } else if (panel.classList.contains("open") && msgBox.children.length === 0) {
-      appendMsg(
-        "assistant",
-        `You're on ${page.toUpperCase()}. Ask me how to record sales, restock items, track credit, or check history.`
-      );
-    }
-  });
-
-  document.getElementById("aiTourBtn").addEventListener("click", runTour);
-
-  document.getElementById("aiForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const input = document.getElementById("aiInput");
-    const text = input.value.trim();
-    if (!text) return;
-    input.value = "";
-    appendMsg("user", text);
-    appendMsg("assistant", "Thinking...");
-    try {
-      const { reply } = await api("/api/assistant", {
-        method: "POST",
-        body: JSON.stringify({ mode: "chat", page, message: text })
-      });
-      msgBox.lastChild.textContent = reply;
-    } catch (err) {
-      msgBox.lastChild.textContent = err.message || "Assistant unavailable.";
-    }
-  });
+  if (tourBtn) {
+    tourBtn.addEventListener("click", () =>
+      runPrompt("Give me a quick first-time tour of StockFlow POS, Inventory, and Clients.")
+    );
+  }
 }
 
-async function initLoginPage() {
-  const form = document.getElementById("loginForm");
-  const emailInput = document.getElementById("email");
-  const passwordInput = document.getElementById("password");
-  const confirmPasswordRow = document.getElementById("confirmPasswordRow");
-  const confirmPasswordInput = document.getElementById("confirmPassword");
-  const submitBtn = document.getElementById("authSubmitBtn");
-  const titleEl = document.getElementById("authTitle");
-  const tabSignIn = document.getElementById("tabSignIn");
-  const tabSignUp = document.getElementById("tabSignUp");
-  const switchPrompt = document.getElementById("switchPrompt");
-  const switchModeBtn = document.getElementById("switchModeBtn");
-  const messageEl = document.getElementById("authMessage");
-
-  let mode = "login"; // "login" | "signup"
-
-  function showMessage(text, type = "error") {
-    if (!messageEl) {
-      alert(text);
-      return;
-    }
-    messageEl.textContent = text;
-    messageEl.className = `auth-message ${type}`;
-    messageEl.style.display = "block";
-    messageEl.hidden = false;
-  }
-
-  function clearMessage() {
-    if (!messageEl) return;
-    messageEl.textContent = "";
-    messageEl.className = "auth-message";
-    messageEl.style.display = "none";
-    messageEl.hidden = true;
-  }
-
-  function setMode(nextMode) {
-    mode = nextMode === "signup" ? "signup" : "login";
-    const isSignup = mode === "signup";
-
-    clearMessage();
-    if (form) form.dataset.mode = mode;
-    if (titleEl) titleEl.textContent = isSignup ? "Create StockFlow Account" : "StockFlow Sign In";
-    if (submitBtn) submitBtn.textContent = isSignup ? "Create Account" : "Sign In";
-
-    if (tabSignIn) {
-      tabSignIn.classList.toggle("active", !isSignup);
-      tabSignIn.setAttribute("aria-selected", String(!isSignup));
-    }
-    if (tabSignUp) {
-      tabSignUp.classList.toggle("active", isSignup);
-      tabSignUp.setAttribute("aria-selected", String(isSignup));
-    }
-
-    if (confirmPasswordRow) {
-      confirmPasswordRow.style.display = isSignup ? "flex" : "none";
-      confirmPasswordRow.hidden = !isSignup;
-    }
-    if (confirmPasswordInput) {
-      confirmPasswordInput.required = isSignup;
-      confirmPasswordInput.autocomplete = isSignup ? "new-password" : "current-password";
-      if (!isSignup) confirmPasswordInput.value = "";
-    }
-    if (passwordInput) {
-      passwordInput.autocomplete = isSignup ? "new-password" : "current-password";
-    }
-    if (switchPrompt) {
-      switchPrompt.textContent = isSignup ? "Already have an account?" : "Need an account?";
-    }
-    if (switchModeBtn) {
-      switchModeBtn.textContent = isSignup ? "Sign in with email" : "Sign up with email";
-    }
-  }
-
-  setMode("login");
-
-  tabSignIn?.addEventListener("click", () => setMode("login"));
-  tabSignUp?.addEventListener("click", () => setMode("signup"));
-  switchModeBtn?.addEventListener("click", () => {
-    setMode(mode === "login" ? "signup" : "login");
-  });
-
-  form?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    clearMessage();
-
-    const email = emailInput?.value.trim() || "";
-    const password = passwordInput?.value || "";
-    const confirmPassword = confirmPasswordInput?.value || "";
-
-    if (!email || !password) {
-      showMessage("Please enter both email and password.", "error");
-      return;
-    }
-
-    if (mode === "signup") {
-      if (password.length < 6) {
-        showMessage("Password must be at least 6 characters.", "error");
-        return;
-      }
-      if (password !== confirmPassword) {
-        showMessage("Passwords do not match.", "error");
-        return;
-      }
-    }
-
-    const endpoint = mode === "signup" ? "/api/auth/signup" : "/api/auth/login";
-    const originalBtnText = submitBtn?.textContent || (mode === "signup" ? "Create Account" : "Sign In");
-
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.textContent = mode === "signup" ? "Creating account..." : "Signing in...";
-    }
-
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password })
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok) {
-        showMessage(
-          data.error || (mode === "signup" ? "Could not create account." : "Invalid email or password."),
-          "error"
-        );
-        return;
-      }
-
-      const token = data.access_token || data.session?.access_token;
-      if (token) {
-        const savedEmail = data.user?.email || data.session?.user?.email || email;
-        localStorage.setItem("sb_access_token", token);
-        localStorage.setItem("sb_user_email", savedEmail);
-        state.token = token;
-        state.userEmail = savedEmail;
-        window.location.href = "index.html";
-        return;
-      }
-
-      showMessage(
-        "Account created! Check your email inbox (and spam folder) to confirm your address, then sign in.",
-        "success"
-      );
-      setMode("login");
-      if (emailInput) emailInput.value = email;
-      if (passwordInput) passwordInput.value = "";
-    } catch (err) {
-      showMessage("Could not reach the server. Please check your connection and try again.", "error");
-    } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = originalBtnText;
-      }
-    }
-  });
-}
-
+// Page initialization
 async function init() {
-  const page = document.body.dataset.page;
+  bindAssistantUi();
 
-  if (page === "login") {
-    await initLoginPage();
+  const confirmSaleBtn =
+    document.querySelector("#confirm-sale-btn") ||
+    document.querySelector("[data-confirm-sale]");
+  if (confirmSaleBtn) {
+    confirmSaleBtn.addEventListener("click", async () => {
+      try {
+        await confirmSale();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  }
+
+  const clientSelect =
+    document.querySelector("#pos-client-select") ||
+    document.querySelector("select[name='client_id']");
+  if (clientSelect) {
+    clientSelect.addEventListener("change", (e) => {
+      state.selectedClientId = e.target.value;
+    });
+  }
+
+  const paymentSelect =
+    document.querySelector("#pos-payment-select") ||
+    document.querySelector("select[name='payment_method']");
+  if (paymentSelect) {
+    paymentSelect.addEventListener("change", (e) => {
+      state.paymentStatus = e.target.value;
+    });
+  }
+
+  if (!getToken()) {
     return;
   }
 
-  if (!state.token) {
-    window.location.href = "login.html";
-    return;
-  }
-
-  const ownerLabel = document.getElementById("ownerLabel");
-  if (ownerLabel) ownerLabel.textContent = state.userEmail;
-
-  mountAssistant(page);
-  const searchInput = document.getElementById("globalSearch");
-
-  if (page === "pos") {
-    const [items, clients] = await Promise.all([api("/api/products"), api("/api/clients")]);
-    state.items = items;
-    state.clients = clients;
-
-    const clientSelect = document.getElementById("saleClient");
-    clients.forEach((c) => {
-      const opt = document.createElement("option");
-      opt.value = c.id;
-      opt.textContent = `${c.name} (${money(c.balance_due)} due)`;
-      clientSelect.appendChild(opt);
-    });
-
-    const paySelect = document.getElementById("paymentStatus");
-    const paidRow = document.getElementById("amountPaidRow");
-    paySelect.addEventListener("change", () => {
-      paidRow.style.display = paySelect.value === "partial" ? "flex" : "none";
-    });
-
-    const renderCart = () => {
-      const body = document.getElementById("cartBody");
-      body.innerHTML = "";
-      let subtotal = 0;
-
-      state.cart.forEach((row, idx) => {
-        const lineTotal = row.qty * row.unit_price;
-        subtotal += lineTotal;
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td>${esc(row.name)}</td>
-          <td><input type="number" min="1" value="${row.qty}" data-idx="${idx}" class="qty-input" style="width: 64px" /></td>
-          <td>${money(row.unit_price)}</td>
-          <td>${money(lineTotal)}</td>
-          <td><button type="button" class="btn-sm" data-remove="${idx}">x</button></td>
-        `;
-        body.appendChild(tr);
-      });
-
-      const subEl = document.getElementById("subtotalVal") || document.getElementById("subtotalval");
-      const grandEl = document.getElementById("grandTotalVal") || document.getElementById("grandTotalval");
-      if (subEl) subEl.textContent = money(subtotal);
-      if (grandEl) grandEl.textContent = money(subtotal);
-
-      body.querySelectorAll(".qty-input").forEach((inp) => {
-        inp.addEventListener("change", (e) => {
-          state.cart[Number(e.target.dataset.idx)].qty = Math.max(1, parseInt(e.target.value, 10) || 1);
-          renderCart();
-        });
-      });
-
-      body.querySelectorAll("[data-remove]").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          state.cart.splice(Number(e.target.dataset.remove), 1);
-          renderCart();
-        });
-      });
-    };
-
-    const drawCatalog = (filter = "") => {
-      const grid = document.getElementById("posCatalog");
-      grid.innerHTML = "";
-      const q = filter.trim().toLowerCase();
-
-      state.items
-        .filter((i) => !q || i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q))
-        .forEach((item) => {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "item-tile";
-          btn.innerHTML = `
-            <strong>${esc(item.name)}</strong>
-            <span class="item-price">${money(item.unit_price)}</span>
-            <span class="item-stock">Stock: ${item.stock_on_hand}</span>
-          `;
-          btn.addEventListener("click", () => {
-            const found = state.cart.find((c) => c.product_id === item.id);
-            if (found) found.qty += 1;
-            else {
-              state.cart.push({
-                product_id: item.id,
-                name: item.name,
-                unit_price: Number(item.unit_price),
-                qty: 1
-              });
-            }
-            renderCart();
-          });
-          grid.appendChild(btn);
-        });
-    };
-
-    drawCatalog();
-    searchInput?.addEventListener("input", (e) => drawCatalog(e.target.value));
-
-    document.getElementById("confirmSaleBtn").addEventListener("click", async () => {
-      if (!state.cart.length) return alert("Add at least one item.");
-      const payment_status = document.getElementById("paymentStatus").value;
-      const amount_paid =
-        payment_status === "paid"
-          ? null
-          : payment_status === "credit"
-          ? 0
-          : Number(document.getElementById("amountPaid").value || 0);
-
-      try {
-        await api("/api/sales", {
-          method: "POST",
-          body: JSON.stringify({
-            client_id: document.getElementById("saleClient").value || null,
-            payment_status,
-            amount_paid,
-            items: state.cart.map((c) => ({ product_id: c.product_id, qty: c.qty }))
-          })
-        });
-
-        state.cart = [];
-        renderCart();
-        state.items = await api("/api/products");
-        drawCatalog(searchInput?.value || "");
-        alert("Sale confirmed.");
-      } catch (err) {
-        alert(err.message || "Could not confirm sale");
-      }
-    });
-  }
-
-  if (page === "inventory") {
-    const renderTable = async (filter = "") => {
-      const items = await api("/api/products");
-      const tbody = document.getElementById("inventoryBody");
-      tbody.innerHTML = "";
-      const q = filter.trim().toLowerCase();
-
-      items
-        .filter((i) => !q || i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q))
-        .forEach((item) => {
-          const badgeClass =
-            item.stock_on_hand <= 0
-              ? "badge-out"
-              : item.stock_on_hand <= item.low_stock_threshold
-              ? "badge-low"
-              : "badge-ok";
-          const badgeText =
-            item.stock_on_hand <= 0
-              ? "Out"
-              : item.stock_on_hand <= item.low_stock_threshold
-              ? "Low"
-              : "In Stock";
-
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td>${esc(item.sku)}</td>
-            <td>${esc(item.name)}</td>
-            <td>${money(item.unit_price)}</td>
-            <td><strong>${item.stock_on_hand}</strong></td>
-            <td><span class="badge ${badgeClass}">${badgeText}</span></td>
-            <td><button type="button" class="btn-sm" data-restock="${item.id}">+ Restock</button></td>
-          `;
-          tbody.appendChild(tr);
-        });
-
-      tbody.querySelectorAll("[data-restock]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const qty = Number(prompt("Quantity received:"));
-          if (!qty || qty <= 0) return;
-          try {
-            await api(`/api/products/${btn.dataset.restock}/movements`, {
-              method: "POST",
-              body: JSON.stringify({ delta: qty, reason: "restock" })
-            });
-            await renderTable(searchInput?.value || "");
-          } catch (err) {
-            alert(err.message || "Restock failed");
-          }
-        });
-      });
-    };
-
-    await renderTable();
-    searchInput?.addEventListener("input", (e) => renderTable(e.target.value));
-
-    document.getElementById("addProductForm")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await api("/api/products", {
-          method: "POST",
-          body: JSON.stringify({
-            name: document.getElementById("prodName").value.trim(),
-            sku: document.getElementById("prodSku").value.trim(),
-            unit_price: Number(document.getElementById("prodPrice").value),
-            opening_stock: Number(document.getElementById("prodOpening").value || 0),
-            low_stock_threshold: Number(document.getElementById("prodThreshold").value || 5)
-          })
-        });
-        e.target.reset();
-        await renderTable(searchInput?.value || "");
-      } catch (err) {
-        alert(err.message || "Could not save item");
-      }
-    });
-  }
-
-  if (page === "clients") {
-    const renderClients = async (filter = "") => {
-      const clients = await api("/api/clients");
-      const tbody = document.getElementById("clientsBody");
-      tbody.innerHTML = "";
-      const q = filter.trim().toLowerCase();
-
-      clients
-        .filter(
-          (c) =>
-            !q ||
-            c.name.toLowerCase().includes(q) ||
-            (c.phone || "").toLowerCase().includes(q)
-        )
-        .forEach((c) => {
-          const due = Number(c.balance_due || 0);
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td>${esc(c.name)}</td>
-            <td>${esc(c.phone || "-")}</td>
-            <td><strong>${money(due)}</strong></td>
-            <td>
-              ${
-                due > 0
-                  ? `<button type="button" class="btn-sm" data-pay="${c.id}" data-name="${esc(c.name)}" data-due="${due}">Pay Debt</button>`
-                  : `<span class="badge badge-ok">Settled</span>`
-              }
-            </td>
-          `;
-          tbody.appendChild(tr);
-        });
-
-      tbody.querySelectorAll("[data-pay]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const due = Number(btn.dataset.due || 0);
-          const raw = prompt(`Enter payment from ${btn.dataset.name} (Balance due: ${money(due)}):`, due);
-          if (raw === null) return;
-          const amount = Number(raw);
-          if (!amount || amount <= 0) {
-            return alert("Enter a valid positive amount.");
-          }
-          try {
-            await api(`/api/clients/${btn.dataset.pay}/payments`, {
-              method: "POST",
-              body: JSON.stringify({ amount })
-            });
-            await renderClients(searchInput?.value || "");
-            alert("Payment recorded.");
-          } catch (err) {
-            alert(err.message || "Could not record payment");
-          }
-        });
-      });
-    };
-
-    await renderClients();
-    searchInput?.addEventListener("input", (e) => renderClients(e.target.value));
-
-    document.getElementById("addClientForm")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        await api("/api/clients", {
-          method: "POST",
-          body: JSON.stringify({
-            name: document.getElementById("clientName").value.trim(),
-            phone: document.getElementById("clientPhone").value.trim() || null
-          })
-        });
-        e.target.reset();
-        await renderClients(searchInput?.value || "");
-      } catch (err) {
-        alert(err.message || "Could not add client");
-      }
-    });
-  }
-
-  if (page === "history") {
-    const { sales, movements, payments = [] } = await api("/api/history");
-    const salesBody = document.getElementById("salesHistoryBody");
-    const movesBody = document.getElementById("movementsBody");
-    const paymentsBody = document.getElementById("paymentsBody");
-
-    sales.forEach((s) => {
-      const boughtItems = (s.sale_items || [])
-        .map((si) => `${esc(si.products?.name || "Item")} ×${si.qty}`)
-        .join(", ");
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${esc(s.clients?.name || "Walk-in")}</td>
-        <td>${boughtItems || "-"}</td>
-        <td>${esc(s.payment_status)}</td>
-        <td>${money(s.amount_paid)}</td>
-        <td><strong>${money(s.total_amount)}</strong></td>
-        <td>${new Date(s.created_at).toLocaleDateString()}</td>
-      `;
-      salesBody.appendChild(tr);
-    });
-
-    movements.forEach((m) => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${esc(m.products?.name || "-")}</td>
-        <td><strong>${m.delta > 0 ? `+${m.delta}` : m.delta}</strong></td>
-        <td>${esc(m.reason)}</td>
-        <td>${new Date(m.created_at).toLocaleDateString()}</td>
-      `;
-      movesBody.appendChild(tr);
-    });
-
-    if (paymentsBody) {
-      payments.forEach((p) => {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td>${esc(p.clients?.name || "Client")}</td>
-          <td><strong>${money(p.amount)}</strong></td>
-          <td>${esc(p.note || "-")}</td>
-          <td>${new Date(p.created_at).toLocaleDateString()}</td>
-        `;
-        paymentsBody.appendChild(tr);
-      });
-    }
+  try {
+    await Promise.all([loadProducts(), loadClients(), loadHistory()]);
+    renderTable(state.products);
+    renderPosCatalog(state.products);
+    renderClients(state.clients);
+    renderClientSelect(state.clients);
+    renderHistory(state.history);
+  } catch (err) {
+    console.error("Initialization error:", err);
   }
 }
 
-init().catch((err) => console.error(err));
+document.addEventListener("DOMContentLoaded", init);
+
+window.StockFlowApp = {
+  api,
+  handleAuthSubmit,
+  clearSession,
+  loadProducts,
+  createProduct,
+  loadClients,
+  settleClient,
+  confirmSale,
+  loadHistory,
+  askAssistant,
+};
