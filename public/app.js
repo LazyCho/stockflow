@@ -253,10 +253,9 @@ async function loadHistory() {
 function renderTable(products = state.products) {
   const list = Array.isArray(products) ? products : [];
   const tbody =
-    document.querySelector("#inventoryBody") ||
-    document.querySelector("#inventory-table-body") ||
-    document.querySelector("#stock-table-body") ||
-    document.querySelector("table tbody");
+  document.querySelector("#inventoryBody") ||
+  document.querySelector("#inventory-table-body") ||
+  document.querySelector("#stock-table-body");
 
   if (!tbody) return;
 
