@@ -155,13 +155,96 @@ async function requireAuth(req, res, next) {
   }
 }
 
-// 7. AI Guide endpoint using gemini-3.8-flash with thinkingLevel: "LOW"
+// 7. Products & Clients routes
+app.get("/api/products", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("products")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("GET /api/products error:", error);
+      return res.status(400).json({ error: error.message });
+    }
+
+    return res.status(200).json(data || []);
+  } catch (err) {
+    console.error("Unexpected GET /api/products error:", err);
+    return res.status(500).json({ error: "Failed to load products" });
+  }
+});
+
+app.post("/api/products", requireAuth, async (req, res) => {
+  try {
+    const payload = { ...req.body, user_id: req.user.id };
+    const { data, error } = await supabaseAdmin
+      .from("products")
+      .insert(payload)
+      .select()
+      .single();
+
+    if (error) {
+      console.error("POST /api/products error:", error);
+      return res.status(400).json({ error: error.message });
+    }
+
+    return res.status(201).json(data);
+  } catch (err) {
+    console.error("Unexpected POST /api/products error:", err);
+    return res.status(500).json({ error: "Failed to create product" });
+  }
+});
+
+app.get("/api/clients", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("clients")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("GET /api/clients error:", error);
+      return res.status(400).json({ error: error.message });
+    }
+
+    return res.status(200).json(data || []);
+  } catch (err) {
+    console.error("Unexpected GET /api/clients error:", err);
+    return res.status(500).json({ error: "Failed to load clients" });
+  }
+});
+
+app.post("/api/clients", requireAuth, async (req, res) => {
+  try {
+    const payload = { ...req.body, user_id: req.user.id };
+    const { data, error } = await supabaseAdmin
+      .from("clients")
+      .insert(payload)
+      .select()
+      .single();
+
+    if (error) {
+      console.error("POST /api/clients error:", error);
+      return res.status(400).json({ error: error.message });
+    }
+
+    return res.status(201).json(data);
+  } catch (err) {
+    console.error("Unexpected POST /api/clients error:", err);
+    return res.status(500).json({ error: "Failed to create client" });
+  }
+});
+
+// 8. AI Assistant & AI Guide routes using gemini-3.8-flash with thinkingLevel: "LOW"
 const aiGuideSchema = z.object({
-  prompt: z.string().min(1, "Prompt is required").max(4000, "Prompt is too long"),
+  prompt: z.string().max(4000).optional(),
+  message: z.string().max(4000).optional(),
+  question: z.string().max(4000).optional(),
   context: z.string().max(4000).optional(),
 });
 
-app.post("/api/ai/guide", requireAuth, async (req, res) => {
+async function handleAiGuide(req, res) {
   try {
     const parsed = aiGuideSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -170,10 +253,19 @@ app.post("/api/ai/guide", requireAuth, async (req, res) => {
       });
     }
 
-    const { prompt, context } = parsed.data;
-    const combinedPrompt = context
-      ? `Store/App Context:\n${context}\n\nUser Question:\n${prompt}`
-      : prompt;
+    const rawPrompt =
+      parsed.data.prompt ||
+      parsed.data.message ||
+      parsed.data.question ||
+      "Give a brief first-time tour of StockFlow POS, inventory, and client credit tracking.";
+
+    if (!rawPrompt.trim()) {
+      return res.status(400).json({ error: "Prompt is required" });
+    }
+
+    const combinedPrompt = parsed.data.context
+      ? `Store/App Context:\n${parsed.data.context}\n\nUser Question:\n${rawPrompt}`
+      : rawPrompt;
 
     const response = await ai.models.generateContent({
       model: "gemini-3.8-flash",
@@ -187,16 +279,25 @@ app.post("/api/ai/guide", requireAuth, async (req, res) => {
       },
     });
 
+    const replyText = response.text || "No response generated.";
     return res.status(200).json({
-      reply: response.text || "No response generated.",
+      reply: replyText,
+      message: replyText,
+      response: replyText,
     });
   } catch (err) {
     console.error("AI Guide error:", err);
     return res.status(500).json({ error: "Failed to generate AI response" });
   }
-});
+}
 
-// 8. Express 5 safe fallback for frontend routes
+app.post(
+  ["/api/assistant", "/api/ai/assistant", "/api/ai/guide", "/api/guide"],
+  requireAuth,
+  handleAiGuide
+);
+
+// 9. Express 5 safe fallback for frontend routes
 app.use((req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API route not found" });
@@ -204,13 +305,13 @@ app.use((req, res) => {
   return res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// 9. Global error handler
+// 10. Global error handler
 app.use((err, _req, res, _next) => {
   console.error("Unhandled server error:", err);
   res.status(500).json({ error: "Unexpected server error" });
 });
 
-// 10. Railway port & host binding
+// 11. Railway port & host binding
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 
