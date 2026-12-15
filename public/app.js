@@ -7,7 +7,6 @@ const state = {
   sales: [],
   payments: [],
   cart: [],
-  activeView: "pos",
 };
 
 function money(val) {
@@ -28,6 +27,101 @@ function getProductStock(productId) {
     .reduce((sum, m) => sum + Number(m.delta || 0), 0);
 }
 
+function showToast(msg, isError = false) {
+  const existing = document.querySelector("#sfToast");
+  if (existing) existing.remove();
+
+  const div = document.createElement("div");
+  div.id = "sfToast";
+  div.textContent = msg;
+  div.style.cssText = `
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 99999;
+    padding: 12px 16px;
+    border-radius: 8px;
+    color: #fff;
+    font-size: 14px;
+    background: ${isError ? "#dc2626" : "#16a34a"};
+    box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+  `;
+  document.body.appendChild(div);
+  setTimeout(() => div.remove(), 3500);
+}
+
+function openAuthModal(message = "Sign in to your StockFlow account") {
+  if (document.querySelector("#sfAuthModal")) return;
+
+  const modal = document.createElement("div");
+  modal.id = "sfAuthModal";
+  modal.style.cssText = `
+    position: fixed;
+    inset: 0;
+    z-index: 99990;
+    background: rgba(15, 23, 42, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  `;
+
+  modal.innerHTML = `
+    <div style="background:#fff;color:#0f172a;width:100%;max-width:380px;border-radius:12px;padding:24px;box-shadow:0 20px 40px rgba(0,0,0,0.25);">
+      <h3 style="margin:0 0 6px 0;font-size:18px;">StockFlow Sign In</h3>
+      <p style="margin:0 0 16px 0;font-size:13px;color:#475569;">${escapeHtml(message)}</p>
+      <form id="sfLoginForm" style="display:flex;flex-direction:column;gap:12px;">
+        <input id="sfLoginEmail" type="email" required placeholder="Email address" style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+        <input id="sfLoginPassword" type="password" required minlength="6" placeholder="Password" style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+        <button type="submit" style="padding:10px 14px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">Sign In</button>
+      </form>
+      <div id="sfLoginError" style="margin-top:10px;font-size:13px;color:#dc2626;"></div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  const form = modal.querySelector("#sfLoginForm");
+  const errBox = modal.querySelector("#sfLoginError");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errBox.textContent = "";
+    const email = modal.querySelector("#sfLoginEmail").value.trim();
+    const password = modal.querySelector("#sfLoginPassword").value;
+
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errBox.textContent = data?.error || "Login failed";
+        return;
+      }
+
+      const accessToken = data?.session?.access_token || data?.access_token || "";
+      if (!accessToken) {
+        errBox.textContent = "No session token returned from login";
+        return;
+      }
+
+      state.token = accessToken;
+      state.user = data.user || null;
+      localStorage.setItem("stockflow_token", accessToken);
+      localStorage.setItem("stockflow_user", JSON.stringify(state.user));
+
+      modal.remove();
+      showToast("Signed in");
+      await loadAllData();
+      renderAll();
+    } catch (err) {
+      errBox.textContent = err.message || "Network error during login";
+    }
+  });
+}
+
 async function api(url, options = {}) {
   const headers = {
     "Content-Type": "application/json",
@@ -46,33 +140,17 @@ async function api(url, options = {}) {
     data = { error: text || "Invalid server response" };
   }
 
+  if (res.status === 401) {
+    state.token = "";
+    localStorage.removeItem("stockflow_token");
+    openAuthModal(data?.error || "Your session expired. Please sign in again.");
+    throw new Error(data?.error || "Unauthorized");
+  }
+
   if (!res.ok) {
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data;
-}
-
-function showToast(msg, isError = false) {
-  const existing = document.querySelector("#sfToast");
-  if (existing) existing.remove();
-
-  const div = document.createElement("div");
-  div.id = "sfToast";
-  div.textContent = msg;
-  div.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    z-index: 9999;
-    padding: 12px 16px;
-    border-radius: 8px;
-    color: #fff;
-    font-size: 14px;
-    background: ${isError ? "#dc2626" : "#16a34a"};
-    box-shadow: 0 6px 20px rgba(0,0,0,0.2);
-  `;
-  document.body.appendChild(div);
-  setTimeout(() => div.remove(), 3000);
 }
 
 function findCartContainer() {
@@ -108,7 +186,6 @@ function setCartTotals(subtotal) {
   if (subEl) subEl.textContent = money(subtotal);
   if (grandEl) grandEl.textContent = money(subtotal);
 
-  // Also update summary rows inside Current Sale card if no explicit IDs exist
   if (!subEl || !grandEl) {
     const posCard =
       document.querySelector("#posCart")?.closest("div") ||
@@ -181,7 +258,7 @@ function addToCart(productId) {
   const existing = state.cart.find((c) => c.product_id === prod.id);
   const nextQty = (existing ? existing.qty : 0) + 1;
 
-  if (nextQty > available) {
+  if (available <= 0 || nextQty > available) {
     showToast(`Only ${available} in stock for ${prod.name}`, true);
     return;
   }
@@ -272,12 +349,24 @@ function renderInventoryTable() {
   const tbody = findInventoryContainer();
   if (!tbody) return;
 
-  if (!state.products.length) {
+  const searchInput =
+    document.querySelector("#inventorySearch") ||
+    document.querySelector("input[placeholder*='Search SKU']");
+  const q = (searchInput?.value || "").trim().toLowerCase();
+
+  const items = state.products.filter(
+    (p) =>
+      !q ||
+      p.name.toLowerCase().includes(q) ||
+      (p.sku && p.sku.toLowerCase().includes(q))
+  );
+
+  if (!items.length) {
     tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:12px;">No inventory items</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = state.products
+  tbody.innerHTML = items
     .map((p) => {
       const stock = getProductStock(p.id);
       const status =
@@ -353,20 +442,34 @@ function renderClients() {
     document.querySelector("[data-clients-list]");
   if (!container) return;
 
-  if (!state.clients.length) {
-    container.innerHTML = `<p style="color:#64748b;">No clients yet.</p>`;
+  const searchInput =
+    document.querySelector("#clientSearch") ||
+    document.querySelector("input[placeholder*='Buyer Name']");
+  const q = (searchInput?.value || "").trim().toLowerCase();
+
+  const filteredClients = state.clients.filter(
+    (c) =>
+      !q ||
+      c.name.toLowerCase().includes(q) ||
+      (c.phone && c.phone.toLowerCase().includes(q))
+  );
+
+  if (!filteredClients.length) {
+    container.innerHTML = container.tagName === "TBODY"
+      ? `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:12px;">No clients found</td></tr>`
+      : `<p style="color:#64748b;">No clients found.</p>`;
     return;
   }
 
   const isTable = container.tagName === "TBODY";
 
-  container.innerHTML = state.clients
+  container.innerHTML = filteredClients
     .map((c) => {
       const due = Number(c.balance_due || 0);
       const actionsHtml =
         due > 0
           ? `
-            <input type="number" min="0.01" step="0.01" max="${due}" placeholder="Pay amt" class="pay-amt-input" data-id="${escapeHtml(c.id)}" style="width:90px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;" />
+            <input type="number" min="0.01" step="0.01" max="${due}" placeholder="Amount" class="pay-amt-input" data-id="${escapeHtml(c.id)}" style="width:92px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;" />
             <button type="button" class="pay-btn" data-id="${escapeHtml(c.id)}" style="padding:5px 10px;border-radius:6px;border:none;background:#2563eb;color:#fff;cursor:pointer;">Pay</button>
             <button type="button" class="settle-btn" data-id="${escapeHtml(c.id)}" style="padding:5px 10px;border-radius:6px;border:none;background:#16a34a;color:#fff;cursor:pointer;">Settle All</button>
           `
@@ -565,13 +668,7 @@ async function confirmSale() {
     if (paidInput) paidInput.value = "";
     renderCart();
 
-    await Promise.all([
-      loadProducts(),
-      loadMovements(),
-      loadClients(),
-      loadHistory(),
-      loadPayments(),
-    ]);
+    await loadAllData();
     renderAll();
     showToast("Sale confirmed and stock updated");
   } catch (err) {
@@ -599,6 +696,16 @@ async function loadHistory() {
 
 async function loadPayments() {
   state.payments = await api("/api/client-payments");
+}
+
+async function loadAllData() {
+  await Promise.all([
+    loadProducts(),
+    loadMovements(),
+    loadClients(),
+    loadHistory(),
+    loadPayments(),
+  ]);
 }
 
 function renderAll() {
@@ -632,17 +739,41 @@ function bindEvents() {
     searchInput.addEventListener("input", renderCatalog);
   }
 
+  const invSearch =
+    document.querySelector("#inventorySearch") ||
+    document.querySelector("input[placeholder*='Search SKU']");
+  if (invSearch && !invSearch.dataset.bound) {
+    invSearch.dataset.bound = "true";
+    invSearch.addEventListener("input", renderInventoryTable);
+  }
+
+  const clientSearch =
+    document.querySelector("#clientSearch") ||
+    document.querySelector("input[placeholder*='Buyer Name']");
+  if (clientSearch && !clientSearch.dataset.bound) {
+    clientSearch.dataset.bound = "true";
+    clientSearch.addEventListener("input", renderClients);
+  }
+
   const clientForm =
     document.querySelector("#addClientForm") ||
-    document.querySelector("#clientForm");
+    document.querySelector("#clientForm") ||
+    document.querySelector("button:has(+ form), form:has(input[placeholder*='15134'])") ||
+    document.querySelector("input[name='phone']")?.closest("form") ||
+    document.querySelector("input[placeholder*='Phone']")?.closest("form");
   if (clientForm && !clientForm.dataset.bound) {
     clientForm.dataset.bound = "true";
     clientForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(clientForm);
-      const name = (fd.get("name") || "").toString().trim();
-      const phone = (fd.get("phone") || "").toString().trim() || null;
-      if (!name) return;
+      const nameInput = clientForm.querySelector("input[name='name'], input[type='text']");
+      const phoneInput = clientForm.querySelector("input[name='phone'], input[type='tel'], input[type='number']");
+      const name = (fd.get("name") || nameInput?.value || "").toString().trim();
+      const phone = (fd.get("phone") || phoneInput?.value || "").toString().trim() || null;
+      if (!name) {
+        showToast("Enter a client name", true);
+        return;
+      }
 
       try {
         await api("/api/clients", {
@@ -662,21 +793,30 @@ function bindEvents() {
 
   const productForm =
     document.querySelector("#addProductForm") ||
-    document.querySelector("#productForm");
+    document.querySelector("#productForm") ||
+    document.querySelector("input[name='sku']")?.closest("form") ||
+    document.querySelector("input[placeholder*='SKU']")?.closest("form");
   if (productForm && !productForm.dataset.bound) {
     productForm.dataset.bound = "true";
     productForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(productForm);
-      const sku = (fd.get("sku") || "").toString().trim();
-      const name = (fd.get("name") || "").toString().trim();
-      const unit_price = Number(fd.get("unit_price") || 0);
-      const openingQty = Number(fd.get("opening_stock") || fd.get("stock") || 0);
+      const inputs = [...productForm.querySelectorAll("input")];
+      const name = (fd.get("name") || inputs[0]?.value || "").toString().trim();
+      const sku = (fd.get("sku") || inputs[1]?.value || "").toString().trim();
+      const unit_price = Number(fd.get("unit_price") ?? inputs[2]?.value ?? 0);
+      const openingQty = Number(fd.get("opening_stock") ?? fd.get("stock") ?? inputs[3]?.value ?? 0);
+      const low_stock_threshold = Number(fd.get("low_stock_threshold") ?? inputs[4]?.value ?? 5);
+
+      if (!name || !sku) {
+        showToast("Item name and SKU are required", true);
+        return;
+      }
 
       try {
         const created = await api("/api/products", {
           method: "POST",
-          body: JSON.stringify({ sku, name, unit_price }),
+          body: JSON.stringify({ sku, name, unit_price, low_stock_threshold }),
         });
         if (openingQty > 0 && created?.id) {
           await api("/api/stock-movements", {
@@ -703,16 +843,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
   renderCart();
 
-  if (!state.token) return;
+  if (!state.token) {
+    openAuthModal("Sign in to load your StockFlow inventory, sales, and clients.");
+    return;
+  }
 
   try {
-    await Promise.all([
-      loadProducts(),
-      loadMovements(),
-      loadClients(),
-      loadHistory(),
-      loadPayments(),
-    ]);
+    await loadAllData();
     renderAll();
   } catch (err) {
     console.error("Initialization error:", err);

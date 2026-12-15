@@ -1,6 +1,7 @@
 require("dotenv").config();
 
 const path = require("path");
+const fs = require("fs");
 const express = require("express");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
@@ -42,7 +43,7 @@ app.use(helmet({ contentSecurityPolicy: false }));
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 300,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests. Please try again in a few minutes." },
@@ -50,7 +51,9 @@ const apiLimiter = rateLimit({
 
 app.use("/api", apiLimiter);
 app.use(express.json({ limit: "1mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+
+const publicDir = path.join(__dirname, "public");
+app.use(express.static(publicDir));
 
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok", service: "stockflow" });
@@ -112,12 +115,14 @@ app.post("/api/auth/login", async (req, res) => {
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-    if (!token) return res.status(401).json({ error: "Missing authorization token" });
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    if (!token) {
+      return res.status(401).json({ error: "Missing authorization token. Please sign in." });
+    }
 
     const { data, error } = await supabaseAuth.auth.getUser(token);
     if (error || !data?.user) {
-      return res.status(401).json({ error: "Invalid or expired session token" });
+      return res.status(401).json({ error: "Invalid or expired session token. Please sign in again." });
     }
 
     req.user = data.user;
@@ -413,9 +418,13 @@ app.get("/api/client-payments", requireAuth, async (req, res) => {
 app.post("/api/pos", requireAuth, async (req, res) => {
   try {
     const items = Array.isArray(req.body.items) ? req.body.items : [];
-    const paymentStatus = req.body.payment_status || "paid";
+    const paymentStatus = String(req.body.payment_status || "paid").toLowerCase();
     const clientId = req.body.client_id || null;
     const rawPaid = Number(req.body.amount_paid ?? 0);
+
+    if (!["paid", "partial", "credit"].includes(paymentStatus)) {
+      return res.status(400).json({ error: "Invalid payment status" });
+    }
 
     if ((paymentStatus === "credit" || paymentStatus === "partial") && !clientId) {
       return res.status(400).json({
@@ -510,7 +519,15 @@ app.use((req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API route not found" });
   }
-  return res.sendFile(path.join(__dirname, "public", "index.html"));
+  const requestedHtml = path.join(publicDir, req.path.replace(/^\/+/, ""));
+  if (
+    req.path.endsWith(".html") &&
+    requestedHtml.startsWith(publicDir) &&
+    fs.existsSync(requestedHtml)
+  ) {
+    return res.sendFile(requestedHtml);
+  }
+  return res.sendFile(path.join(publicDir, "index.html"));
 });
 
 app.use((err, _req, res, _next) => {
