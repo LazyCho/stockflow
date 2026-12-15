@@ -705,52 +705,71 @@ function ensureAiGuideWidget() {
   const btn = document.createElement("button");
   btn.id = "sfAiToggleBtn";
   btn.type = "button";
-  btn.textContent = "AI Guide";
+  btn.innerHTML = `<span style="font-size:16px;line-height:1;">✨</span><span>AI Guide</span>`;
   btn.style.cssText = `
     position: fixed;
-    bottom: 20px;
-    left: 20px;
+    bottom: 22px;
+    right: 22px;
     z-index: 99980;
-    padding: 10px 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 18px;
     border-radius: 999px;
-    border: none;
-    background: #1e293b;
-    color: #fff;
-    font-size: 13px;
-    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
     cursor: pointer;
-    box-shadow: 0 6px 18px rgba(15,23,42,0.25);
+    box-shadow: 0 10px 25px rgba(79, 70, 229, 0.38);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
   `;
+
+  btn.addEventListener("mouseenter", () => {
+    btn.style.transform = "translateY(-2px) scale(1.02)";
+    btn.style.boxShadow = "0 14px 30px rgba(79, 70, 229, 0.48)";
+  });
+  btn.addEventListener("mouseleave", () => {
+    btn.style.transform = "translateY(0) scale(1)";
+    btn.style.boxShadow = "0 10px 25px rgba(79, 70, 229, 0.38)";
+  });
 
   const panel = document.createElement("div");
   panel.id = "sfAiPanel";
   panel.style.cssText = `
     display: none;
     position: fixed;
-    bottom: 68px;
-    left: 20px;
+    bottom: 78px;
+    right: 22px;
     z-index: 99985;
-    width: 340px;
+    width: 375px;
     max-width: calc(100vw - 32px);
-    background: #fff;
+    background: #ffffff;
     color: #0f172a;
-    border: 1px solid #cbd5e1;
-    border-radius: 12px;
-    box-shadow: 0 16px 36px rgba(15,23,42,0.25);
+    border: 1px solid #c7d2fe;
+    border-radius: 16px;
+    box-shadow: 0 20px 44px rgba(30, 27, 75, 0.26);
     overflow: hidden;
   `;
 
   panel.innerHTML = `
-    <div style="background:#0f172a;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
-      <strong style="font-size:14px;">StockFlow AI Guide</strong>
-      <button id="sfAiCloseBtn" type="button" style="background:none;border:none;color:#cbd5e1;font-size:16px;cursor:pointer;">x</button>
+    <div style="background:linear-gradient(135deg, #1d4ed8 0%, #6d28d9 100%);color:#ffffff;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="font-size:16px;">✨</span>
+        <strong style="font-size:15px;">StockFlow AI Guide</strong>
+      </div>
+      <button id="sfAiCloseBtn" type="button" aria-label="Close AI Guide" style="background:rgba(255,255,255,0.16);border:none;color:#ffffff;width:26px;height:26px;border-radius:999px;font-size:15px;line-height:1;cursor:pointer;">✕</button>
     </div>
-    <div id="sfAiMessages" style="padding:12px;max-height:220px;overflow-y:auto;font-size:13px;line-height:1.45;color:#334155;">
-      Ask me how to handle partial/credit sales, client repayments, restocking, or POS checkout.
+    <div id="sfAiMessages" style="padding:14px;max-height:260px;overflow-y:auto;font-size:13.5px;line-height:1.5;color:#1e293b;background:linear-gradient(180deg, #f8faff 0%, #ffffff 100%);">
+      <div style="background:#eef2ff;border:1px solid #c7d2fe;color:#312e81;padding:10px 12px;border-radius:10px;margin-bottom:8px;">
+        Ask me how to handle partial/credit sales, client repayments, restocking, or POS checkout.
+      </div>
     </div>
-    <form id="sfAiForm" style="display:flex;gap:6px;padding:10px;border-top:1px solid #e2e8f0;">
-      <input id="sfAiInput" type="text" placeholder="Ask StockFlow AI..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;" />
-      <button type="submit" style="padding:8px 12px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">Send</button>
+    <form id="sfAiForm" style="display:flex;gap:8px;padding:12px;border-top:1px solid #e2e8f0;background:#ffffff;">
+      <input id="sfAiInput" type="text" placeholder="Ask StockFlow AI..." style="flex:1;padding:9px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13.5px;outline:none;" />
+      <button type="submit" style="padding:9px 14px;border:none;border-radius:10px;background:linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);color:#ffffff;font-weight:700;font-size:13px;cursor:pointer;">Send</button>
     </form>
   `;
 
@@ -759,7 +778,11 @@ function ensureAiGuideWidget() {
 
   btn.addEventListener("click", () => {
     panel.style.display = panel.style.display === "none" ? "block" : "none";
+    if (panel.style.display === "block") {
+      panel.querySelector("#sfAiInput")?.focus();
+    }
   });
+
   panel.querySelector("#sfAiCloseBtn").addEventListener("click", () => {
     panel.style.display = "none";
   });
@@ -772,7 +795,13 @@ function ensureAiGuideWidget() {
     if (!prompt) return;
 
     input.value = "";
-    msgBox.innerHTML += `<div style="margin-bottom:8px;"><strong>You:</strong> ${escapeHtml(prompt)}</div>`;
+    msgBox.innerHTML += `
+      <div style="margin-bottom:10px;text-align:right;">
+        <span style="display:inline-block;background:#2563eb;color:#ffffff;padding:8px 12px;border-radius:12px 12px 2px 12px;max-width:85%;text-align:left;">
+          ${escapeHtml(prompt)}
+        </span>
+      </div>
+    `;
     msgBox.scrollTop = msgBox.scrollHeight;
 
     try {
@@ -784,10 +813,21 @@ function ensureAiGuideWidget() {
         }),
       });
       const reply = data?.reply || data?.message || "No response";
-      msgBox.innerHTML += `<div style="margin-bottom:10px;background:#f1f5f9;padding:8px;border-radius:8px;"><strong>AI:</strong> ${escapeHtml(reply)}</div>`;
+      msgBox.innerHTML += `
+        <div style="margin-bottom:10px;">
+          <div style="display:inline-block;background:#f3e8ff;border:1px solid #e9d5ff;color:#3b0764;padding:9px 12px;border-radius:12px 12px 12px 2px;max-width:90%;">
+            <strong>AI:</strong> ${escapeHtml(reply)}
+          </div>
+        </div>
+      `;
       msgBox.scrollTop = msgBox.scrollHeight;
     } catch (err) {
-      msgBox.innerHTML += `<div style="margin-bottom:8px;color:#dc2626;"><strong>Error:</strong> ${escapeHtml(err.message)}</div>`;
+      msgBox.innerHTML += `
+        <div style="margin-bottom:10px;color:#dc2626;background:#fef2f2;border:1px solid #fecaca;padding:8px 10px;border-radius:8px;">
+          <strong>Error:</strong> ${escapeHtml(err.message)}
+        </div>
+      `;
+      msgBox.scrollTop = msgBox.scrollHeight;
     }
   });
 }
