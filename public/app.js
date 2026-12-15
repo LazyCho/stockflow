@@ -50,6 +50,127 @@ function showToast(msg, isError = false) {
   setTimeout(() => div.remove(), 3500);
 }
 
+function setAuthMode(mode) {
+  const isSignup = mode === "signup";
+  const form = document.querySelector("#loginForm");
+  const titleEl = document.querySelector("#authTitle");
+  const tabSignIn = document.querySelector("#tabSignIn");
+  const tabSignUp = document.querySelector("#tabSignUp");
+  const confirmRow = document.querySelector("#confirmPasswordRow");
+  const confirmInput = document.querySelector("#confirmPassword");
+  const passwordInput = document.querySelector("#password");
+  const submitBtn = document.querySelector("#authSubmitBtn");
+  const switchPrompt = document.querySelector("#switchPrompt");
+  const switchBtn = document.querySelector("#switchModeBtn");
+  const msgBox = document.querySelector("#authMessage");
+
+  if (!form) return;
+
+  form.dataset.mode = isSignup ? "signup" : "login";
+  if (titleEl) titleEl.textContent = isSignup ? "Create StockFlow Account" : "StockFlow Sign In";
+  if (submitBtn) submitBtn.textContent = isSignup ? "Create Account" : "Sign In";
+  if (passwordInput) passwordInput.autocomplete = isSignup ? "new-password" : "current-password";
+
+  if (confirmRow) confirmRow.hidden = !isSignup;
+  if (confirmInput) {
+    confirmInput.required = isSignup;
+    if (!isSignup) confirmInput.value = "";
+  }
+
+  if (tabSignIn) {
+    tabSignIn.classList.toggle("active", !isSignup);
+    tabSignIn.setAttribute("aria-selected", String(!isSignup));
+  }
+  if (tabSignUp) {
+    tabSignUp.classList.toggle("active", isSignup);
+    tabSignUp.setAttribute("aria-selected", String(isSignup));
+  }
+
+  if (switchPrompt) switchPrompt.textContent = isSignup ? "Already have an account?" : "Need an account?";
+  if (switchBtn) switchBtn.textContent = isSignup ? "Sign in" : "Sign up with email";
+
+  if (msgBox) {
+    msgBox.hidden = true;
+    msgBox.textContent = "";
+    msgBox.className = "auth-message";
+  }
+}
+
+function showAuthMessage(text, type = "info") {
+  const msgBox = document.querySelector("#authMessage");
+  if (!msgBox) return;
+  msgBox.hidden = false;
+  msgBox.textContent = text;
+  msgBox.className = `auth-message ${type}`;
+}
+
+function bindAuthPageEvents() {
+  const form = document.querySelector("#loginForm");
+  if (!form || form.dataset.authBound) return;
+  form.dataset.authBound = "true";
+
+  document.querySelector("#tabSignIn")?.addEventListener("click", () => setAuthMode("login"));
+  document.querySelector("#tabSignUp")?.addEventListener("click", () => setAuthMode("signup"));
+  document.querySelector("#switchModeBtn")?.addEventListener("click", () => {
+    const current = form.dataset.mode === "signup" ? "signup" : "login";
+    setAuthMode(current === "signup" ? "login" : "signup");
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const isSignup = form.dataset.mode === "signup";
+    const email = (document.querySelector("#email")?.value || "").trim();
+    const password = document.querySelector("#password")?.value || "";
+    const confirmPassword = document.querySelector("#confirmPassword")?.value || "";
+    const submitBtn = document.querySelector("#authSubmitBtn");
+
+    if (isSignup && password !== confirmPassword) {
+      showAuthMessage("Passwords do not match.", "error");
+      return;
+    }
+
+    const endpoint = isSignup ? "/api/auth/signup" : "/api/auth/login";
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        showAuthMessage(data?.error || (isSignup ? "Sign up failed." : "Sign in failed."), "error");
+        return;
+      }
+
+      const accessToken = data?.session?.access_token || data?.access_token || "";
+      if (accessToken) {
+        state.token = accessToken;
+        state.user = data.user || null;
+        localStorage.setItem("stockflow_token", accessToken);
+        localStorage.setItem("stockflow_user", JSON.stringify(state.user));
+        showAuthMessage(
+          isSignup ? "Account created! Redirecting..." : "Signed in! Redirecting...",
+          "success"
+        );
+        window.location.href = "index.html";
+        return;
+      }
+
+      showAuthMessage(
+        data?.message || "Account created. Check your email to confirm your account, then sign in.",
+        "info"
+      );
+    } catch (err) {
+      showAuthMessage(err.message || "Network error. Please try again.", "error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
 function openAuthModal(message = "Sign in to your StockFlow account") {
   if (document.querySelector("#sfAuthModal")) return;
 
@@ -75,6 +196,9 @@ function openAuthModal(message = "Sign in to your StockFlow account") {
         <input id="sfLoginPassword" type="password" required minlength="6" placeholder="Password" style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
         <button type="submit" style="padding:10px 14px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer;">Sign In</button>
       </form>
+      <div style="margin-top:12px;text-align:center;font-size:13px;color:#475569;">
+        Need an account? <a href="login.html" style="color:#2563eb;font-weight:600;text-decoration:underline;">Create account</a>
+      </div>
       <div id="sfLoginError" style="margin-top:10px;font-size:13px;color:#dc2626;"></div>
     </div>
   `;
@@ -1178,11 +1302,18 @@ function bindEvents() {
 
 document.addEventListener("DOMContentLoaded", async () => {
   bindEvents();
+  bindAuthPageEvents();
   ensureAiGuideWidget();
   renderCart();
 
+  const isLoginPage =
+    document.body?.dataset?.page === "login" ||
+    window.location.pathname.toLowerCase().endsWith("/login.html");
+
   if (!state.token) {
-    openAuthModal("Sign in to load your StockFlow inventory, sales, and clients.");
+    if (!isLoginPage) {
+      openAuthModal("Sign in to load your StockFlow inventory, sales, and clients.");
+    }
     return;
   }
 
