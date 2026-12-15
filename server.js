@@ -43,16 +43,26 @@ const supabaseAuth = createClient(
 // 3. Initialize Gemini client
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-// 4. Security, rate limiting, and body parsing middleware
+// 4. Security, duplicate /api/api guard, rate limiting, and body parsing
 app.use(
   helmet({
     contentSecurityPolicy: false,
   })
 );
 
+// Rewrite accidental /api/api/... calls to /api/... before routing
+app.use((req, _res, next) => {
+  if (req.url.startsWith("/api/api/")) {
+    req.url = req.url.replace(/^\/api\/api/, "/api");
+  } else if (req.url === "/api/api") {
+    req.url = "/api";
+  }
+  return next();
+});
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 150,
+  max: 200,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests. Please try again in a few minutes." },
@@ -63,6 +73,95 @@ app.use(express.json({ limit: "1mb" }));
 
 // Serve static frontend files from ./public
 app.use(express.static(path.join(__dirname, "public")));
+
+// Helper: Insert into Supabase while automatically stripping any column not in schema cache
+async function insertAdaptive(table, initialPayload) {
+  const payload = { ...initialPayload };
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .insert(payload)
+      .select()
+      .single();
+
+    if (!error) {
+      return { data, error: null };
+    }
+
+    lastError = error;
+    const match = error.message?.match(/Could not find the '([^']+)' column of '/i);
+    if (match && match[1] && match[1] in payload) {
+      delete payload[match[1]];
+      continue;
+    }
+
+    break;
+  }
+
+  return { data: null, error: lastError };
+}
+
+// Helper: Update a row by ID while automatically stripping any column not in schema cache
+async function updateAdaptiveById(table, id, initialUpdates) {
+  const updates = { ...initialUpdates };
+  delete updates.id;
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .update(updates)
+      .eq("id", id)
+      .select()
+      .single();
+
+    if (!error) {
+      return { data, error: null };
+    }
+
+    lastError = error;
+    const match = error.message?.match(/Could not find the '([^']+)' column of '/i);
+    if (match && match[1] && match[1] in updates) {
+      delete updates[match[1]];
+      continue;
+    }
+
+    break;
+  }
+
+  return { data: null, error: lastError };
+}
+
+// Helper: Normalize product stock fields so frontend never sees undefined
+function normalizeProduct(row = {}) {
+  const rawStock =
+    row.stock ??
+    row.quantity ??
+    row.qty ??
+    row.opening_stock ??
+    row.on_hand ??
+    row.onHand ??
+    row.stock_qty ??
+    row.stock_quantity ??
+    0;
+
+  const numericStock = Number(rawStock);
+  const safeStock = Number.isFinite(numericStock) ? numericStock : 0;
+
+  return {
+    ...row,
+    stock: safeStock,
+    quantity: safeStock,
+    qty: safeStock,
+    opening_stock: safeStock,
+    on_hand: safeStock,
+    onHand: safeStock,
+    stock_qty: safeStock,
+    stock_quantity: safeStock,
+  };
+}
 
 // 5. Health check endpoint for Railway
 app.get("/health", (_req, res) => {
@@ -156,7 +255,7 @@ async function requireAuth(req, res, next) {
 }
 
 // 7. Products routes
-app.get("/api/products", requireAuth, async (req, res) => {
+app.get("/api/products", requireAuth, async (_req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("products")
@@ -168,7 +267,7 @@ app.get("/api/products", requireAuth, async (req, res) => {
       return res.status(400).json({ error: error.message });
     }
 
-    return res.status(200).json(data || []);
+    return res.status(200).json((data || []).map(normalizeProduct));
   } catch (err) {
     console.error("Unexpected GET /api/products error:", err);
     return res.status(500).json({ error: "Failed to load products" });
@@ -177,19 +276,31 @@ app.get("/api/products", requireAuth, async (req, res) => {
 
 app.post("/api/products", requireAuth, async (req, res) => {
   try {
-    const payload = { ...req.body, user_id: req.user.id };
-    const { data, error } = await supabaseAdmin
-      .from("products")
-      .insert(payload)
-      .select()
-      .single();
+    const stockVal = Number(
+      req.body.stock ??
+        req.body.opening_stock ??
+        req.body.quantity ??
+        req.body.qty ??
+        0
+    );
+    const safeStock = Number.isFinite(stockVal) ? stockVal : 0;
+
+    const payload = {
+      ...req.body,
+      stock: req.body.stock ?? safeStock,
+      opening_stock: req.body.opening_stock ?? safeStock,
+      quantity: req.body.quantity ?? safeStock,
+      user_id: req.user.id,
+    };
+
+    const { data, error } = await insertAdaptive("products", payload);
 
     if (error) {
       console.error("POST /api/products error:", error);
       return res.status(400).json({ error: error.message });
     }
 
-    return res.status(201).json(data);
+    return res.status(201).json(normalizeProduct(data));
   } catch (err) {
     console.error("Unexpected POST /api/products error:", err);
     return res.status(500).json({ error: "Failed to create product" });
@@ -199,23 +310,14 @@ app.post("/api/products", requireAuth, async (req, res) => {
 async function handleUpdateProduct(req, res) {
   try {
     const { id } = req.params;
-    const updates = { ...req.body };
-    delete updates.id;
-    delete updates.user_id;
-
-    const { data, error } = await supabaseAdmin
-      .from("products")
-      .update(updates)
-      .eq("id", id)
-      .select()
-      .single();
+    const { data, error } = await updateAdaptiveById("products", id, req.body || {});
 
     if (error) {
       console.error("Update product error:", error);
       return res.status(400).json({ error: error.message });
     }
 
-    return res.status(200).json(data);
+    return res.status(200).json(normalizeProduct(data));
   } catch (err) {
     console.error("Unexpected update product error:", err);
     return res.status(500).json({ error: "Failed to update product" });
@@ -227,7 +329,7 @@ app.patch("/api/products/:id", requireAuth, handleUpdateProduct);
 app.put("/api/products/:id", requireAuth, handleUpdateProduct);
 
 // 8. Clients routes (including Settled button action)
-app.get("/api/clients", requireAuth, async (req, res) => {
+app.get("/api/clients", requireAuth, async (_req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("clients")
@@ -248,12 +350,12 @@ app.get("/api/clients", requireAuth, async (req, res) => {
 
 app.post("/api/clients", requireAuth, async (req, res) => {
   try {
-    const payload = { ...req.body, user_id: req.user.id };
-    const { data, error } = await supabaseAdmin
-      .from("clients")
-      .insert(payload)
-      .select()
-      .single();
+    const payload = {
+      ...req.body,
+      user_id: req.user.id,
+    };
+
+    const { data, error } = await insertAdaptive("clients", payload);
 
     if (error) {
       console.error("POST /api/clients error:", error);
@@ -271,7 +373,6 @@ async function handleSettleClient(req, res) {
   try {
     const { id } = req.params;
 
-    // Fetch existing client so we can safely clear balance/debt fields that exist on the row
     const { data: existing, error: fetchError } = await supabaseAdmin
       .from("clients")
       .select("*")
@@ -287,31 +388,7 @@ async function handleSettleClient(req, res) {
     if ("debt" in existing) updates.debt = 0;
     if ("amount_owed" in existing) updates.amount_owed = 0;
 
-    let { data, error } = await supabaseAdmin
-      .from("clients")
-      .update(updates)
-      .eq("id", id)
-      .select()
-      .single();
-
-    // Fallback if table only has balance/debt or status
-    if (error) {
-      const minimalUpdates = {};
-      if ("balance" in existing) minimalUpdates.balance = 0;
-      if ("debt" in existing) minimalUpdates.debt = 0;
-      if ("amount_owed" in existing) minimalUpdates.amount_owed = 0;
-      if ("status" in existing) minimalUpdates.status = "settled";
-
-      const retry = await supabaseAdmin
-        .from("clients")
-        .update(minimalUpdates)
-        .eq("id", id)
-        .select()
-        .single();
-
-      data = retry.data;
-      error = retry.error;
-    }
+    const { data, error } = await updateAdaptiveById("clients", id, updates);
 
     if (error) {
       console.error("Settle client error:", error);
@@ -337,16 +414,7 @@ app.post("/api/clients/settle/:id", requireAuth, handleSettleClient);
 async function handleUpdateClient(req, res) {
   try {
     const { id } = req.params;
-    const updates = { ...req.body };
-    delete updates.id;
-    delete updates.user_id;
-
-    const { data, error } = await supabaseAdmin
-      .from("clients")
-      .update(updates)
-      .eq("id", id)
-      .select()
-      .single();
+    const { data, error } = await updateAdaptiveById("clients", id, req.body || {});
 
     if (error) {
       console.error("Update client error:", error);
@@ -377,11 +445,11 @@ const posItemSchema = z.object({
 const posSaleSchema = z.object({
   items: z.array(posItemSchema).optional(),
   client_id: z.union([z.string(), z.number(), z.null()]).optional(),
-  client_name: z.string().optional(),
+  client_name: z.string().nullable().optional(),
   payment_method: z.string().optional(),
   is_credit: z.boolean().optional(),
   total: z.coerce.number().nonnegative().optional(),
-  notes: z.string().max(1000).optional(),
+  notes: z.string().max(1000).nullable().optional(),
 });
 
 async function handleCreatePosSale(req, res) {
@@ -420,18 +488,15 @@ async function handleCreatePosSale(req, res) {
         .single();
 
       if (product) {
+        const stockUpdates = {};
         if (typeof product.stock === "number") {
-          const nextStock = Math.max(0, product.stock - qtySold);
-          await supabaseAdmin
-            .from("products")
-            .update({ stock: nextStock })
-            .eq("id", productId);
-        } else if (typeof product.quantity === "number") {
-          const nextQty = Math.max(0, product.quantity - qtySold);
-          await supabaseAdmin
-            .from("products")
-            .update({ quantity: nextQty })
-            .eq("id", productId);
+          stockUpdates.stock = Math.max(0, product.stock - qtySold);
+        }
+        if (typeof product.quantity === "number") {
+          stockUpdates.quantity = Math.max(0, product.quantity - qtySold);
+        }
+        if (Object.keys(stockUpdates).length > 0) {
+          await updateAdaptiveById("products", productId, stockUpdates);
         }
       }
     }
@@ -441,7 +506,7 @@ async function handleCreatePosSale(req, res) {
       (typeof body.payment_method === "string" &&
         body.payment_method.toLowerCase().includes("credit"));
 
-    // If linked to a client on credit, add to client balance/debt if those columns exist
+    // Update client balance/debt if linked on credit
     if (body.client_id && isCreditSale && computedTotal > 0) {
       const { data: client } = await supabaseAdmin
         .from("clients")
@@ -459,15 +524,13 @@ async function handleCreatePosSale(req, res) {
         }
         if (Object.keys(clientUpdates).length > 0) {
           clientUpdates.settled = false;
-          await supabaseAdmin
-            .from("clients")
-            .update(clientUpdates)
-            .eq("id", body.client_id);
+          await updateAdaptiveById("clients", body.client_id, clientUpdates);
         }
       }
     }
 
     const saleRecord = {
+      ...req.body,
       user_id: req.user.id,
       client_id: body.client_id ?? null,
       client_name: body.client_name ?? null,
@@ -477,11 +540,7 @@ async function handleCreatePosSale(req, res) {
       notes: body.notes ?? null,
     };
 
-    const { data: createdSale, error: saleError } = await supabaseAdmin
-      .from("sales")
-      .insert(saleRecord)
-      .select()
-      .single();
+    const { data: createdSale, error: saleError } = await insertAdaptive("sales", saleRecord);
 
     if (saleError) {
       console.error("POS sale insert error:", saleError);
@@ -591,13 +650,7 @@ app.post(
   handleAiGuide
 );
 
-// 11. Guard against accidental duplicate /api/api/... requests
-app.use("/api/api", (req, res, next) => {
-  req.url = "/api" + req.url;
-  return app._router.handle(req, res, next);
-});
-
-// 12. Express 5 safe fallback for frontend routes
+// 11. Express 5 safe fallback for frontend routes
 app.use((req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API route not found" });
@@ -605,13 +658,13 @@ app.use((req, res) => {
   return res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// 13. Global error handler
+// 12. Global error handler
 app.use((err, _req, res, _next) => {
   console.error("Unhandled server error:", err);
   res.status(500).json({ error: "Unexpected server error" });
 });
 
-// 14. Railway port & host binding
+// 13. Railway port & host binding
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 
