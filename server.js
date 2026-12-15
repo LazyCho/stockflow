@@ -155,12 +155,27 @@ async function requireAuth(req, res, next) {
   }
 }
 
+// Validation schemas for create routes
+const productCreateSchema = z.object({
+  sku: z.string().trim().min(1, "SKU is required"),
+  name: z.string().trim().min(1, "Product name is required"),
+  unit_price: z.coerce.number().min(0, "Unit price must be 0 or greater"),
+  low_stock_threshold: z.coerce.number().int().min(0).optional().default(5),
+});
+
+const clientCreateSchema = z.object({
+  name: z.string().trim().min(1, "Client name is required"),
+  phone: z.string().trim().nullable().optional(),
+  balance_due: z.coerce.number().optional().default(0),
+});
+
 // 7. Products routes
-app.get("/api/products", requireAuth, async (_req, res) => {
+app.get("/api/products", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("products")
       .select("*")
+      .eq("owner_id", req.user.id)
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -176,9 +191,21 @@ app.get("/api/products", requireAuth, async (_req, res) => {
 
 app.post("/api/products", requireAuth, async (req, res) => {
   try {
+    const parsed = productCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid product details",
+      });
+    }
+
+    const payload = {
+      ...parsed.data,
+      owner_id: req.user.id,
+    };
+
     const { data, error } = await supabaseAdmin
       .from("products")
-      .insert(req.body)
+      .insert(payload)
       .select()
       .single();
 
@@ -198,11 +225,13 @@ app.patch("/api/products/:id", requireAuth, async (req, res) => {
     const { id } = req.params;
     const updates = { ...req.body };
     delete updates.id;
+    delete updates.owner_id;
 
     const { data, error } = await supabaseAdmin
       .from("products")
       .update(updates)
       .eq("id", id)
+      .eq("owner_id", req.user.id)
       .select()
       .single();
 
@@ -222,11 +251,13 @@ app.post("/api/products/:id", requireAuth, async (req, res) => {
     const { id } = req.params;
     const updates = { ...req.body };
     delete updates.id;
+    delete updates.owner_id;
 
     const { data, error } = await supabaseAdmin
       .from("products")
       .update(updates)
       .eq("id", id)
+      .eq("owner_id", req.user.id)
       .select()
       .single();
 
@@ -242,11 +273,12 @@ app.post("/api/products/:id", requireAuth, async (req, res) => {
 });
 
 // 8. Clients routes (including Settled action)
-app.get("/api/clients", requireAuth, async (_req, res) => {
+app.get("/api/clients", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("clients")
       .select("*")
+      .eq("owner_id", req.user.id)
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -262,9 +294,21 @@ app.get("/api/clients", requireAuth, async (_req, res) => {
 
 app.post("/api/clients", requireAuth, async (req, res) => {
   try {
+    const parsed = clientCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || "Invalid client details",
+      });
+    }
+
+    const payload = {
+      ...parsed.data,
+      owner_id: req.user.id,
+    };
+
     const { data, error } = await supabaseAdmin
       .from("clients")
-      .insert(req.body)
+      .insert(payload)
       .select()
       .single();
 
@@ -284,11 +328,13 @@ app.patch("/api/clients/:id", requireAuth, async (req, res) => {
     const { id } = req.params;
     const updates = { ...req.body };
     delete updates.id;
+    delete updates.owner_id;
 
     const { data, error } = await supabaseAdmin
       .from("clients")
       .update(updates)
       .eq("id", id)
+      .eq("owner_id", req.user.id)
       .select()
       .single();
 
@@ -308,8 +354,9 @@ app.post("/api/clients/:id/settle", requireAuth, async (req, res) => {
     const { id } = req.params;
     const { data, error } = await supabaseAdmin
       .from("clients")
-      .update({ settled: true, balance: 0, debt: 0 })
+      .update({ balance_due: 0 })
       .eq("id", id)
+      .eq("owner_id", req.user.id)
       .select()
       .single();
 
@@ -327,9 +374,14 @@ app.post("/api/clients/:id/settle", requireAuth, async (req, res) => {
 // 9. POS & History routes
 app.post("/api/pos", requireAuth, async (req, res) => {
   try {
+    const payload = {
+      ...req.body,
+      owner_id: req.user.id,
+    };
+
     const { data, error } = await supabaseAdmin
       .from("sales")
-      .insert(req.body)
+      .insert(payload)
       .select()
       .single();
 
@@ -344,11 +396,12 @@ app.post("/api/pos", requireAuth, async (req, res) => {
   }
 });
 
-app.get("/api/history", requireAuth, async (_req, res) => {
+app.get("/api/history", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("sales")
       .select("*")
+      .eq("owner_id", req.user.id)
       .order("created_at", { ascending: false });
 
     if (error) {
