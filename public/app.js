@@ -3,6 +3,7 @@ const USER_KEY = "stockflow_user";
 
 const state = {
   products: [],
+  movements: [],
   clients: [],
   history: [],
   cart: [],
@@ -10,7 +11,6 @@ const state = {
   paymentStatus: "paid",
 };
 
-// Safely build /api/... URLs without ever producing /api/api/...
 function apiUrl(endpoint) {
   const clean = String(endpoint || "").trim();
   if (clean.startsWith("http://") || clean.startsWith("https://")) {
@@ -44,7 +44,6 @@ function clearSession() {
   localStorage.removeItem(USER_KEY);
 }
 
-// Unified API helper
 async function api(endpoint, options = {}) {
   const url = apiUrl(endpoint);
   const headers = {
@@ -80,7 +79,6 @@ async function api(endpoint, options = {}) {
   return data;
 }
 
-// Normalize array responses safely
 function ensureArray(payload, key) {
   if (Array.isArray(payload)) return payload;
   if (payload && typeof payload === "object" && key && Array.isArray(payload[key])) {
@@ -93,6 +91,12 @@ function ensureArray(payload, key) {
 }
 
 function getStockValue(product = {}) {
+  if (product.id !== undefined && Array.isArray(state.movements) && state.movements.length > 0) {
+    return state.movements
+      .filter((m) => String(m.product_id) === String(product.id))
+      .reduce((sum, m) => sum + Number(m.delta || 0), 0);
+  }
+
   const candidates = [
     product.stock,
     product.quantity,
@@ -131,7 +135,6 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
-// Auth handlers
 async function handleAuthSubmit(mode, email, password) {
   const route = mode === "signup" ? "/auth/signup" : "/auth/login";
   const result = await api(route, {
@@ -219,11 +222,20 @@ function bindAuthUi() {
   });
 }
 
-// Data loaders
 async function loadProducts() {
   const data = await api("/products", { method: "GET" });
   state.products = ensureArray(data, "products");
   return state.products;
+}
+
+async function loadMovements() {
+  try {
+    const data = await api("/stock-movements", { method: "GET" });
+    state.movements = ensureArray(data, "movements");
+  } catch {
+    state.movements = [];
+  }
+  return state.movements;
 }
 
 async function loadClients() {
@@ -238,7 +250,6 @@ async function loadHistory() {
   return state.history;
 }
 
-// Inventory rendering & actions
 function renderTable(products = state.products) {
   const list = Array.isArray(products) ? products : [];
   const tbody =
@@ -274,14 +285,22 @@ function renderTable(products = state.products) {
         const input = window.prompt("Quantity to add:", "10");
         const addQty = Number(input);
         if (!Number.isFinite(addQty) || addQty <= 0) return;
-        const nextStock = stock + addQty;
-        await api(`/products/${item.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ stock: nextStock, quantity: nextStock }),
-        });
-        await loadProducts();
-        renderTable(state.products);
-        renderPosCatalog(state.products);
+
+        try {
+          await api("/stock-movements", {
+            method: "POST",
+            body: JSON.stringify({
+              product_id: item.id,
+              delta: addQty,
+              reason: "restock",
+            }),
+          });
+          await Promise.all([loadProducts(), loadMovements()]);
+          renderTable(state.products);
+          renderPosCatalog(state.products);
+        } catch (err) {
+          alert(err.message);
+        }
       });
     }
 
@@ -302,7 +321,19 @@ async function createProduct(payload) {
     body: JSON.stringify(body),
   });
 
-  await loadProducts();
+  const openingQty = Number(payload.opening_stock ?? 0);
+  if (created?.id && Number.isFinite(openingQty) && openingQty > 0) {
+    await api("/stock-movements", {
+      method: "POST",
+      body: JSON.stringify({
+        product_id: created.id,
+        delta: openingQty,
+        reason: "opening",
+      }),
+    });
+  }
+
+  await Promise.all([loadProducts(), loadMovements()]);
   renderTable(state.products);
   renderPosCatalog(state.products);
   return created;
@@ -317,11 +348,13 @@ function bindProductForm() {
     const nameInput = document.querySelector("#prodName");
     const skuInput = document.querySelector("#prodSku");
     const priceInput = document.querySelector("#prodPrice");
+    const openingInput = document.querySelector("#prodOpening");
     const thresholdInput = document.querySelector("#prodThreshold");
 
     const name = nameInput?.value?.trim() || "";
     const sku = skuInput?.value?.trim() || "";
     const unit_price = Number(priceInput?.value ?? 0);
+    const opening_stock = Number(openingInput?.value ?? 0);
     const low_stock_threshold = Number(thresholdInput?.value ?? 5);
 
     if (!name || !sku) {
@@ -333,8 +366,9 @@ function bindProductForm() {
     if (submitBtn) submitBtn.disabled = true;
 
     try {
-      await createProduct({ name, sku, unit_price, low_stock_threshold });
+      await createProduct({ name, sku, unit_price, opening_stock, low_stock_threshold });
       form.reset();
+      if (openingInput) openingInput.value = "0";
       if (thresholdInput) thresholdInput.value = "5";
     } catch (err) {
       alert(err.message);
@@ -344,7 +378,6 @@ function bindProductForm() {
   });
 }
 
-// Clients rendering & creation
 async function createClient(payload) {
   const body = {
     name: String(payload.name || "").trim(),
@@ -468,7 +501,6 @@ function renderClientSelect(clients = state.clients) {
   });
 }
 
-// POS catalog, cart & sale confirmation
 function renderPosCatalog(products = state.products) {
   const catalog =
     document.querySelector("#posCatalog") ||
@@ -588,14 +620,13 @@ async function confirmSale() {
 
   state.cart = [];
   renderCart();
-  await Promise.all([loadProducts(), loadClients(), loadHistory()]);
+  await Promise.all([loadProducts(), loadMovements(), loadClients(), loadHistory()]);
   renderPosCatalog(state.products);
   renderTable(state.products);
   renderClients(state.clients);
   renderHistory(state.history);
 }
 
-// History rendering
 function renderHistory(historyList = state.history) {
   const container =
     document.querySelector("#salesHistoryBody") ||
@@ -625,7 +656,6 @@ function renderHistory(historyList = state.history) {
   });
 }
 
-// AI Assistant handler
 async function askAssistant(promptText, contextText = "") {
   const data = await api("/assistant", {
     method: "POST",
@@ -668,7 +698,6 @@ function bindAssistantUi() {
   }
 }
 
-// Page initialization
 async function init() {
   bindAuthUi();
   bindAssistantUi();
@@ -722,7 +751,7 @@ async function init() {
   }
 
   try {
-    await Promise.all([loadProducts(), loadClients(), loadHistory()]);
+    await Promise.all([loadProducts(), loadMovements(), loadClients(), loadHistory()]);
     renderTable(state.products);
     renderPosCatalog(state.products);
     renderClients(state.clients);
@@ -740,6 +769,7 @@ window.StockFlowApp = {
   handleAuthSubmit,
   clearSession,
   loadProducts,
+  loadMovements,
   createProduct,
   loadClients,
   createClient,
